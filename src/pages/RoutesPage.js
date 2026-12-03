@@ -2,6 +2,7 @@ import { getRoutes, addRoute, updateRoute, deleteRoute, bulkAddRoutes, generateI
 import { showModal, closeModal } from '../components/Modal.js';
 import { showToast } from '../components/Toast.js';
 import { parseCSV, generateCSV, downloadCSV, readFileAsText } from '../utils/csv.js';
+import { parseManagers, formatManagers, collectManagers, MANAGER_MAX_LENGTH } from '../utils/managers.js';
 
 // ─── 권역 목록 (7개 고정) ────────────────────────────────────────────────────
 const REGIONS = [
@@ -64,7 +65,7 @@ export async function renderRoutesPage(container) {
                 <td>${route.country}</td>
                 <td>${route.pod}</td>
                 <td>${route.region ? `<span class="badge badge-preparing" style="font-weight:500;">${getRegionLabel(route.region)}</span>` : '<span style="color:var(--text-muted);">-</span>'}</td>
-                <td>${route.manager || ''}</td>
+                <td>${formatManagers(route.manager)}</td>
                 ${canEdit ? `
                 <td>
                   <button class="btn btn-sm btn-outline btn-edit" data-id="${route.id}">편집</button>
@@ -80,7 +81,7 @@ export async function renderRoutesPage(container) {
     // Events — 편집 버튼은 최고관리자만
     if (canEdit) {
       container.querySelector('#btn-add-route').addEventListener('click', () => {
-        openRouteModal();
+        openRouteModal(null, routes);
       });
 
       container.querySelector('#btn-upload-csv').addEventListener('click', () => {
@@ -104,10 +105,13 @@ export async function renderRoutesPage(container) {
                     country: row['국가'],
                     pod: row['POD'],
                     region: regionMatch ? regionMatch.value : '',
-                    manager: row['담당자'] || ''
+                    manager: formatManagers(row['담당자'])
                   };
                 });
-              if (routesToAdd.length > 0) {
+              const tooLong = routesToAdd.find(r => r.manager.length > MANAGER_MAX_LENGTH);
+              if (tooLong) {
+                showToast(`No ${tooLong.no} 노선의 담당자가 너무 많습니다 (${MANAGER_MAX_LENGTH}자 이내)`, 'error');
+              } else if (routesToAdd.length > 0) {
                 await bulkAddRoutes(routesToAdd);
                 showToast(`CSV 업로드 완료 (${routesToAdd.length}건)`);
                 await render();
@@ -128,7 +132,7 @@ export async function renderRoutesPage(container) {
         국가: r.country,
         POD: r.pod,
         권역: getRegionLabel(r.region),
-        담당자: r.manager || ''
+        담당자: formatManagers(r.manager)
       }));
       const csvContent = generateCSV(exportData);
       downloadCSV(csvContent, 'routes.csv');
@@ -139,7 +143,7 @@ export async function renderRoutesPage(container) {
         const id = e.target.dataset.id;
         const allRoutes = await getRoutes();
         const route = allRoutes.find(r => r.id === id);
-        if (route) openRouteModal(route);
+        if (route) openRouteModal(route, allRoutes);
       });
     });
 
@@ -155,8 +159,10 @@ export async function renderRoutesPage(container) {
     });
   }
 
-  function openRouteModal(route = null) {
+  function openRouteModal(route, allRoutes) {
     const isEdit = !!route;
+    const selected = new Set(parseManagers(route?.manager));   // 선택한 순서 유지
+    const options = new Set(collectManagers(allRoutes));
     const content = `
       <form id="route-form">
         <div class="form-group">
@@ -178,8 +184,12 @@ export async function renderRoutesPage(container) {
           </select>
         </div>
         <div class="form-group">
-          <label>담당자</label>
-          <input type="text" id="route-manager" class="form-input" value="${route ? (route.manager || '') : ''}">
+          <label>담당자 <span style="color:var(--text-muted);font-weight:400;">(여러 명 선택 가능)</span></label>
+          <div id="manager-options" style="display:flex; flex-wrap:wrap; gap:8px; max-height:160px; overflow-y:auto; margin-bottom:8px;"></div>
+          <div style="display:flex; gap:8px;">
+            <input type="text" id="route-manager-new" class="form-input" placeholder="목록에 없는 담당자 이름 입력" style="flex:1;">
+            <button type="button" class="btn btn-outline" id="btn-add-manager">추가</button>
+          </div>
         </div>
         <div class="modal-footer" style="margin-top: 1rem; text-align: right;">
           <button type="button" class="btn btn-outline" id="btn-cancel-route">취소</button>
@@ -188,10 +198,48 @@ export async function renderRoutesPage(container) {
       </form>
     `;
 
-    showModal({
+    const modalBody = showModal({
       title: isEdit ? '노선 편집' : '노선 추가',
       content: content
     });
+
+    const optionBox = modalBody.querySelector('#manager-options');
+    const newInput = modalBody.querySelector('#route-manager-new');
+
+    function drawManagerOptions() {
+      optionBox.replaceChildren(...[...options].map(name => {
+        const label = document.createElement('label');
+        label.style.cssText = 'display:flex; align-items:center; gap:6px; margin:0; padding:6px 10px; border:1px solid var(--border-color); border-radius:6px; cursor:pointer; color:var(--text-primary);';
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.value = name;
+        checkbox.checked = selected.has(name);
+        checkbox.addEventListener('change', () => {
+          if (checkbox.checked) selected.add(name);
+          else selected.delete(name);
+        });
+        label.append(checkbox, name);
+        return label;
+      }));
+    }
+
+    // 입력칸의 이름을 목록에 추가하고 선택 상태로 만듦
+    function addTypedManagers() {
+      parseManagers(newInput.value).forEach(name => {
+        options.add(name);
+        selected.add(name);
+      });
+      newInput.value = '';
+      drawManagerOptions();
+    }
+
+    modalBody.querySelector('#btn-add-manager').addEventListener('click', addTypedManagers);
+    newInput.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();                      // 엔터로 노선이 바로 저장되지 않게
+      if (!e.isComposing) addTypedManagers();  // 한글 조합 중에는 건너뜀
+    });
+    drawManagerOptions();
 
     document.getElementById('btn-cancel-route').addEventListener('click', () => {
       closeModal();
@@ -199,12 +247,18 @@ export async function renderRoutesPage(container) {
 
     document.getElementById('route-form').addEventListener('submit', async (e) => {
       e.preventDefault();
+      addTypedManagers();   // '추가'를 누르지 않고 저장해도 입력한 이름 반영
+      const manager = formatManagers([...selected]);
+      if (manager.length > MANAGER_MAX_LENGTH) {
+        showToast(`담당자가 너무 많습니다 (이름 합계 ${MANAGER_MAX_LENGTH}자 이내)`, 'error');
+        return;
+      }
       const routeData = {
         no: document.getElementById('route-no').value,
         country: document.getElementById('route-country').value,
         pod: document.getElementById('route-pod').value,
         region: document.getElementById('route-region').value,
-        manager: document.getElementById('route-manager').value
+        manager
       };
 
       try {

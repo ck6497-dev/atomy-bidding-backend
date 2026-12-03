@@ -6,6 +6,7 @@ import { downloadCSV, generateCSV } from '../utils/csv.js';
 import { formatCurrency, formatNumber } from '../utils/format.js';
 import { showToast } from '../components/Toast.js';
 import { getRegionLabel } from './RoutesPage.js';
+import { parseManagers, formatManagers, collectManagers } from '../utils/managers.js';
 import { openRouteChartModal } from '../components/RouteChartModal.js';
 import { showMomComparisonModal } from '../components/MomComparisonModal.js';
 
@@ -159,7 +160,7 @@ export async function renderDashboardPage(container) {
 
     filteredRoutes = allRoutes;
     if (filterManager !== 'all') {
-      filteredRoutes = filteredRoutes.filter(r => r.manager === filterManager);
+      filteredRoutes = filteredRoutes.filter(r => parseManagers(r.manager).includes(filterManager));
     }
     if (filterRegion !== 'all') {
       filteredRoutes = filteredRoutes.filter(r => r.region === filterRegion);
@@ -274,7 +275,7 @@ export async function renderDashboardPage(container) {
   function draw() {
     const { allRoutes, allForwarders, sortedBiddings, currentBidding, prevBidding, ratesByBidding, prevRatesData, stats } = data;
     const { tableContent, avgLowest20ft } = buildTable();
-    const managers = [...new Set(allRoutes.map(r => r.manager).filter(Boolean))].sort();
+    const managers = collectManagers(allRoutes);
     const forwarderOptions = [...allForwarders].sort((a, b) => a.name.localeCompare(b.name));
 
     const biddingStatusLabel = (b) => {
@@ -471,7 +472,7 @@ export async function renderDashboardPage(container) {
               권역: getRegionLabel(route.region),
               국가: route.country,
               POD: route.pod,
-              담당자: route.manager || '',
+              담당자: formatManagers(route.manager),
               포워더명: f.name,
               // M1 수정: 0값이 falsy로 누락되지 않도록 ?? 사용
               '20FT': rate.rate_20ft ?? '',
