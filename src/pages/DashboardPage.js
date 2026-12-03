@@ -4,6 +4,7 @@ import {
 } from '../store.js';
 import { downloadCSV, generateCSV } from '../utils/csv.js';
 import { formatCurrency, formatNumber } from '../utils/format.js';
+import { showToast } from '../components/Toast.js';
 import { getRegionLabel } from './RoutesPage.js';
 import { openRouteChartModal } from '../components/RouteChartModal.js';
 import { showMomComparisonModal } from '../components/MomComparisonModal.js';
@@ -26,68 +27,50 @@ export async function renderDashboardPage(container) {
   let filterForwarder = 'all';
   let searchQuery = '';
   let selectedBiddingId = null;
-  
-  async function render() {
-    const allBiddings = await getBiddings();
-    const allRoutes = await getRoutes();
-    const allForwarders = await getForwarders();
-    
-    let ratesByBidding = [];
-    let prevRatesData = [];
-    let prevBidding = null;
+  let data = null;          // 서버에서 받아둔 데이터 (조회옵션 변경 시 재사용)
+  let filteredRoutes = [];  // 현재 조회옵션이 적용된 노선
+  let loadSeq = 0;          // 입찰을 연달아 바꿀 때 마지막 선택만 반영
+
+  // 서버에서 데이터 받아오기: 화면을 처음 열 때와 입찰을 바꿀 때만 실행
+  async function load() {
+    const seq = ++loadSeq;
+    const [allBiddings, allRoutes, allForwarders] = await Promise.all([
+      getBiddings(), getRoutes(), getForwarders()
+    ]);
 
     const sortedBiddings = [...allBiddings].sort((a, b) => {
       if (a.status === 'active' && b.status !== 'active') return -1;
       if (b.status === 'active' && a.status !== 'active') return 1;
       return new Date(b.created_at) - new Date(a.created_at);
     });
-    
-    let currentBidding = null;
-    if (selectedBiddingId) {
-      currentBidding = allBiddings.find(b => b.id === selectedBiddingId);
-    }
-    if (!currentBidding && sortedBiddings.length > 0) {
-      currentBidding = sortedBiddings[0];
-      selectedBiddingId = currentBidding.id;
-    }
-    
-    let filteredRoutes = allRoutes;
-    if (filterManager !== 'all') {
-      filteredRoutes = filteredRoutes.filter(r => r.manager === filterManager);
-    }
-    if (filterRegion !== 'all') {
-      filteredRoutes = filteredRoutes.filter(r => r.region === filterRegion);
-    }
-    if (searchQuery) {
-      const q = searchQuery.toLowerCase();
-      filteredRoutes = filteredRoutes.filter(r => 
-        (r.country && r.country.toLowerCase().includes(q)) || 
-        (r.pod && r.pod.toLowerCase().includes(q))
-      );
-    }
-    
-    const managers = [...new Set(allRoutes.map(r => r.manager).filter(Boolean))].sort();
-    const forwarderOptions = [...allForwarders].sort((a, b) => a.name.localeCompare(b.name));
+
+    const currentBidding = allBiddings.find(b => b.id === selectedBiddingId) || sortedBiddings[0] || null;
+    const currentIdx = currentBidding ? sortedBiddings.findIndex(b => b.id === currentBidding.id) : -1;
+    const prevBidding = (currentIdx !== -1 && currentIdx + 1 < sortedBiddings.length) ? sortedBiddings[currentIdx + 1] : null;
+
+    const [ratesByBidding, prevRatesData] = await Promise.all([
+      currentBidding ? getAllRates(currentBidding.id) : [],
+      prevBidding
+        ? getAllRates(prevBidding.id).catch(e => {
+            console.error('[Dashboard] MoM calc error:', e);
+            return [];
+          })
+        : []
+    ]);
+
+    if (seq !== loadSeq) return false;
 
     let stats = {
       totalRoutes: allRoutes.length,
       participatingForwarders: 0,
       completionRate: 0,
-      avgLowest20ft: 0,
       momRate: null,
       momText: '-',
       momColor: 'var(--text-primary)',
       momSub: '직전 회차 없음'
     };
 
-    let tableContent = '';
-    
-    if (!currentBidding) {
-      tableContent = `<div class="empty-state">등록된 입찰이 없습니다. 입찰 관리에서 새 입찰을 생성해주세요.</div>`;
-    } else {
-      const allRatesData = await getAllRates(currentBidding.id);
-      ratesByBidding = allRatesData;
-      
+    if (currentBidding) {
       const participatingIds = new Set(ratesByBidding.map(r => r.forwarder_id));
       stats.participatingForwarders = participatingIds.size;
       
@@ -98,13 +81,8 @@ export async function renderDashboardPage(container) {
       stats.completionRate = expectedRates ? Math.round((ratesByBidding.length / expectedRates) * 100) : 0;
 
       // ── [전월 대비 운임 변동률 계산] ──
-      const currentIdx = sortedBiddings.findIndex(b => b.id === currentBidding.id);
-      prevBidding = (currentIdx !== -1 && currentIdx + 1 < sortedBiddings.length) ? sortedBiddings[currentIdx + 1] : null;
-
       if (prevBidding) {
         try {
-          prevRatesData = await getAllRates(prevBidding.id);
-
           // 1차: 노선별 평균 운임 계산 (40FT 기준)
           const currentRouteAvgs = [];
           const prevRouteAvgs = [];
@@ -168,6 +146,38 @@ export async function renderDashboardPage(container) {
         }
       }
       
+    }
+
+    selectedBiddingId = currentBidding ? currentBidding.id : null;
+    data = { allRoutes, allForwarders, sortedBiddings, currentBidding, prevBidding, ratesByBidding, prevRatesData, stats };
+    return true;
+  }
+
+  // 받아둔 데이터에 조회옵션을 적용해 표 내용 만들기 (서버 요청 없음)
+  function buildTable() {
+    const { allRoutes, allForwarders, currentBidding, ratesByBidding } = data;
+
+    filteredRoutes = allRoutes;
+    if (filterManager !== 'all') {
+      filteredRoutes = filteredRoutes.filter(r => r.manager === filterManager);
+    }
+    if (filterRegion !== 'all') {
+      filteredRoutes = filteredRoutes.filter(r => r.region === filterRegion);
+    }
+    if (searchQuery) {
+      const q = searchQuery.toLowerCase();
+      filteredRoutes = filteredRoutes.filter(r => 
+        (r.country && r.country.toLowerCase().includes(q)) || 
+        (r.pod && r.pod.toLowerCase().includes(q))
+      );
+    }
+
+    let tableContent = '';
+    let avgLowest20ft = 0;
+
+    if (!currentBidding) {
+      tableContent = `<div class="empty-state">등록된 입찰이 없습니다. 입찰 관리에서 새 입찰을 생성해주세요.</div>`;
+    } else {
       let lowest20ftSum = 0;
       let routesWithLowest = 0;
       
@@ -241,7 +251,7 @@ export async function renderDashboardPage(container) {
         });
       });
       
-      stats.avgLowest20ft = routesWithLowest > 0 ? Math.round(lowest20ftSum / routesWithLowest) : 0;
+      avgLowest20ft = routesWithLowest > 0 ? Math.round(lowest20ftSum / routesWithLowest) : 0;
       
       if (rowsHtml === '') {
         tableContent = `<tr><td colspan="8" style="text-align:center; color: var(--text-muted); padding: 2rem;">조건에 맞는 노선이 없습니다.</td></tr>`;
@@ -249,6 +259,23 @@ export async function renderDashboardPage(container) {
         tableContent = rowsHtml;
       }
     }
+
+    return { tableContent, avgLowest20ft };
+  }
+
+  // 조회옵션 변경: 표와 최저가 평균만 다시 그림 (검색창 커서 유지)
+  function applyFilters() {
+    const { tableContent, avgLowest20ft } = buildTable();
+    container.querySelector('.dashboard-table tbody').innerHTML = tableContent;
+    container.querySelector('#stat-avg-lowest').textContent = formatCurrency(avgLowest20ft);
+  }
+
+  // 화면 전체 그리기
+  function draw() {
+    const { allRoutes, allForwarders, sortedBiddings, currentBidding, prevBidding, ratesByBidding, prevRatesData, stats } = data;
+    const { tableContent, avgLowest20ft } = buildTable();
+    const managers = [...new Set(allRoutes.map(r => r.manager).filter(Boolean))].sort();
+    const forwarderOptions = [...allForwarders].sort((a, b) => a.name.localeCompare(b.name));
 
     const biddingStatusLabel = (b) => {
       if (b.status === 'active') return '진행중';
@@ -307,7 +334,7 @@ export async function renderDashboardPage(container) {
         </div>
         <div class="stat-card">
           <div class="label">최저가 평균 (20FT)</div>
-          <div class="value">${formatCurrency(stats.avgLowest20ft)}</div>
+          <div id="stat-avg-lowest" class="value">${formatCurrency(avgLowest20ft)}</div>
         </div>
       </div>
 
@@ -362,25 +389,32 @@ export async function renderDashboardPage(container) {
     // === Event Listeners ===
     const biddingSelector = container.querySelector('#bidding-selector');
     if (biddingSelector) {
-      biddingSelector.addEventListener('change', (e) => {
+      biddingSelector.addEventListener('change', async (e) => {
         selectedBiddingId = e.target.value;
-        render();
+        try {
+          if (await load()) draw();
+        } catch (err) {
+          console.error('[Dashboard] load error:', err);
+          selectedBiddingId = data.currentBidding ? data.currentBidding.id : null;
+          draw();
+          showToast('데이터를 불러오지 못했습니다. 다시 시도해주세요.', 'error');
+        }
       });
     }
 
     container.querySelector('#filter-region').addEventListener('change', (e) => {
       filterRegion = e.target.value;
-      render();
+      applyFilters();
     });
 
     container.querySelector('#filter-manager').addEventListener('change', (e) => {
       filterManager = e.target.value;
-      render();
+      applyFilters();
     });
 
     container.querySelector('#filter-forwarder').addEventListener('change', (e) => {
       filterForwarder = e.target.value;
-      render();
+      applyFilters();
     });
 
     const searchInput = container.querySelector('#search-query');
@@ -388,7 +422,10 @@ export async function renderDashboardPage(container) {
     searchInput.addEventListener('input', (e) => {
       searchQuery = e.target.value;
       clearTimeout(searchTimeout);
-      searchTimeout = setTimeout(() => render(), 300);
+      searchTimeout = setTimeout(() => {
+        // 그 사이 화면이 새로 그려졌다면 건너뜀
+        if (searchInput.isConnected) applyFilters();
+      }, 150);
     });
 
     // 노선(No/국가/POD) 셀 클릭 시 운임 추이 차트 모달 오픈
@@ -451,5 +488,6 @@ export async function renderDashboardPage(container) {
     }
   }
 
-  await render();
+  await load();
+  draw();
 }
