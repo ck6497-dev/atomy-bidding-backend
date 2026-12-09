@@ -754,7 +754,7 @@ app.put('/api/biddings/:id', authenticateToken, requireSuperAdmin, async (req, r
 // ─── 운임 API ────────────────────────────────────────────────────────────────
 
 // 노선별 전체 입찰 운임 이력 조회 (차트용)
-app.get('/api/rates/history/:routeId', authenticateToken, async (req, res) => {
+app.get('/api/rates/history/:routeId', authenticateToken, requireAdmin, async (req, res) => {
   const { routeId } = req.params;
   try {
     const result = await pool.query(`
@@ -773,10 +773,18 @@ app.get('/api/rates/history/:routeId', authenticateToken, async (req, res) => {
 });
 
 app.get('/api/rates', authenticateToken, async (req, res) => {
-  const { biddingId, forwarderId } = req.query;
+  const { biddingId } = req.query;
+  let { forwarderId } = req.query;
   if (!biddingId) return res.status(400).json({ error: 'biddingId가 필요합니다.' });
   
   try {
+    // 포워더는 요청 내용과 상관없이 본인 운임만 조회
+    if (req.user.role === 'forwarder') {
+      const myFw = await findForwarderIdByEmail(pool, req.user.email);
+      if (!myFw) return res.json([]);
+      forwarderId = myFw.id;
+    }
+
     let query = 'SELECT * FROM rates WHERE bidding_id = $1';
     let params = [biddingId];
     
