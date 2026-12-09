@@ -61,11 +61,11 @@ export async function loginApi(email, password) {
   return data;
 }
 
-export async function setPasswordApi(email, newPassword) {
+export async function setPasswordApi(email, currentPassword, newPassword) {
   const res = await fetch(`${API_URL}/set-password`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, newPassword })
+    body: JSON.stringify({ email, currentPassword, newPassword })
   });
   const text = await res.text();
   let data;

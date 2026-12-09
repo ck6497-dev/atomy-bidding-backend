@@ -325,9 +325,14 @@ app.post('/api/login', rateLimitLogin, async (req, res) => {
 
 // 최초 비밀번호 설정 (또는 비밀번호 변경)
 // M6 수정: is_first_login 상태 확인 후에만 허용 + M5 수정: 서버 측 비밀번호 검증 추가
-app.post('/api/set-password', async (req, res) => {
-  const { email, newPassword } = req.body;
-  if (!email || !newPassword) return res.status(400).json({ error: '필수 정보가 누락되었습니다.' });
+app.post('/api/set-password', rateLimitLogin, async (req, res) => {
+  const { email, currentPassword, newPassword } = req.body;
+  if (!email || !currentPassword || !newPassword) {
+    return res.status(400).json({ error: '필수 정보가 누락되었습니다. 화면을 새로고침한 뒤 다시 로그인해주세요.' });
+  }
+  if (String(newPassword).trim() === String(currentPassword).trim()) {
+    return res.status(400).json({ error: '초기 비밀번호와 다른 비밀번호를 입력해주세요.' });
+  }
 
   // M5: 서버 측 비밀번호 길이 검증
   if (newPassword.length < 6) {
@@ -337,10 +342,14 @@ app.post('/api/set-password', async (req, res) => {
   try {
     // M6: is_first_login 상태 확인 — 최초 로그인 사용자만 이 엔드포인트 사용 가능
     const checkUser = await pool.query('SELECT * FROM users WHERE LOWER(TRIM(email)) = LOWER(TRIM($1))', [email]);
-    if (checkUser.rows.length === 0) {
-      return res.status(404).json({ error: '해당 이메일의 사용자를 찾을 수 없습니다.' });
+    // 초기 비밀번호를 아는 본인만 설정 가능 (이메일만으로는 불가)
+    const account = checkUser.rows[0];
+    const verified = !!account?.password_hash && await bcrypt.compare(String(currentPassword).trim(), account.password_hash);
+    if (!verified) {
+      if (req.recordFailedLogin) req.recordFailedLogin();
+      return res.status(401).json({ error: '계정 또는 비밀번호가 일치하지 않습니다.' });
     }
-    if (!checkUser.rows[0].is_first_login) {
+    if (!account.is_first_login) {
       return res.status(403).json({ error: '이미 비밀번호가 설정된 계정입니다. 로그인 후 비밀번호를 변경하세요.' });
     }
 
@@ -483,7 +492,13 @@ app.post('/api/send-email', authenticateToken, async (req, res) => {
 app.get('/api/forwarders', authenticateToken, async (req, res) => {
   try {
     const result = await pool.query('SELECT * FROM forwarders ORDER BY name');
-    const rows = result.rows.map(row => {
+    let visible = result.rows;
+    // 포워더는 본인 정보만 (다른 포워더의 이메일·노선 비공개)
+    if (req.user.role === 'forwarder') {
+      const myFw = await findForwarderIdByEmail(pool, req.user.email);
+      visible = visible.filter(row => myFw && row.id === myFw.id);
+    }
+    const rows = visible.map(row => {
       let routes = row.assigned_routes;
       if (typeof routes === 'string') {
         try { routes = JSON.parse(routes); } catch (e) { routes = []; }

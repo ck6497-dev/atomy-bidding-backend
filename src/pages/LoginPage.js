@@ -4,6 +4,7 @@ import { navigate } from '../router.js';
 export function renderLoginPage(container) {
   let isSettingPassword = false;
   let currentEmail = '';
+  let initialPassword = '';   // 비밀번호 첫 설정 때 서버가 본인 확인에 사용 (메모리에만 보관)
 
   const hash = window.location.hash || '';
   const queryString = hash.includes('?') ? hash.split('?')[1] : '';
@@ -80,6 +81,7 @@ export function renderLoginPage(container) {
           if (result.require_password_setup) {
             isSettingPassword = true;
             currentEmail = result.email;
+            initialPassword = password;
             renderForm();
             return;
           }
@@ -111,7 +113,7 @@ export function renderLoginPage(container) {
             throw new Error('비밀번호는 최소 6자리 이상이어야 합니다.');
           }
 
-          const result = await setPasswordApi(currentEmail, newPassword);
+          const result = await setPasswordApi(currentEmail, initialPassword, newPassword);
           if (result.error) {
             throw new Error(result.error);
           }
