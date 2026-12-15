@@ -27,7 +27,7 @@ Atomy 해상 스팟 운임 입찰 관리 웹 시스템. 슈퍼관리자가 입�
 
 필수: `DATABASE_URL`, `JWT_SECRET`, `EMAILJS_SERVICE_ID`, `EMAILJS_TEMPLATE_ID`, `EMAILJS_PUBLIC_KEY`, `EMAILJS_PRIVATE_KEY`
 권장: `SUPER_ADMIN_PASSWORD`, `DEFAULT_INITIAL_PASSWORD` (값에 `#` 포함 → `.env`에서는 따옴표로 감쌀 것)
-선택: `ALLOWED_ORIGINS`(추가 CORS 도메인, 쉼표 구분), `PORT`
+선택: `ALLOWED_ORIGINS`(추가 CORS 도메인, 쉼표 구분), `PORT`, `SUPER_ADMIN_EMAIL`(연습용 PC에서 슈퍼관리자 아이디 변경용. **Render에는 넣지 말 것**)
 미사용: `GMAIL_USER`, `GMAIL_PASS` (Render에 남아 있지만 코드에서 안 씀)
 
 환경변수를 새로 추가하면 **로컬 `.env`와 Render 대시보드 양쪽**에 넣어야 한다고 사용자에게 안내할 것.
@@ -56,7 +56,7 @@ DB 테이블(`users`, `forwarders`, `routes`, `biddings`, `rates`)은 서버 시
 
 ## 서버 재시작 시 동작 (중요)
 
-- 슈퍼관리자(`ck6497@atomypark.com`, 코드에 하드코딩) 비밀번호를 `SUPER_ADMIN_PASSWORD`로 **매번 덮어씀**. → push(=Render 재배포)하면 슈퍼관리자 비번이 초기화되므로, 배포 전 사용자에게 알릴 것.
+- 슈퍼관리자(`ck6497@atomypark.com`, 코드의 기본값) 비밀번호를 `SUPER_ADMIN_PASSWORD`로 **매번 덮어씀** (`SUPER_ADMIN_EMAIL`을 설정하면 그 계정이 대상). → push(=Render 재배포)하면 슈퍼관리자 비번이 초기화되므로, 배포 전 사용자에게 알릴 것.
 - 일반 관리자·비번 바꾼 포워더 계정은 건드리지 않음. 첫 로그인 전 포워더만 초기 비번으로 재설정.
 
 ## 작업 방식 (사용자와 합의)
@@ -92,3 +92,4 @@ DB 테이블(`users`, `forwarders`, `routes`, `biddings`, `rates`)은 서버 시
 | 2026-12-03 | `969aaf9` | 노선별 담당자 복수지정 — `routes.manager`에 쉼표 구분 저장(DB 구조 변경 없음, 100자 이내), 처리 함수는 `src/utils/managers.js`, 대시보드 필터는 이름별 분리 |
 | 2026-12-09 | `fa162d2` | 포워더가 다른 포워더 운임을 API로 조회할 수 있던 문제 차단 (`/api/rates`는 본인 것만, `/api/rates/history/:routeId`는 관리자 전용) |
 | 2026-12-09 | `caa326a` | 계정 탈취 경로 차단 — 비밀번호 첫 설정 시 초기 비밀번호 재확인(초기값 그대로는 거절), `/api/forwarders`는 포워더에게 본인 정보만 |
+| 2026-12-15 | `b67bc18` | 연습용 PC에서 `SUPER_ADMIN_EMAIL`로 슈퍼관리자 아이디 지정 가능 (운영 동작 변화 없음, 재배포 안 함) |
