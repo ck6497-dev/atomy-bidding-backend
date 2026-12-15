@@ -123,8 +123,8 @@ async function initDB() {
       );
     `);
 
-    // 슈퍼 관리자 계정 비밀번호 초기화 (ck6497@atomypark.com)
-    const superAdminEmail = 'ck6497@atomypark.com';
+    // 슈퍼 관리자 계정 비밀번호 초기화 (연습용 PC에서는 SUPER_ADMIN_EMAIL 로 아이디 변경 가능, 운영은 미설정)
+    const superAdminEmail = (process.env.SUPER_ADMIN_EMAIL || 'ck6497@atomypark.com').trim().toLowerCase();
     const defaultPassword = (process.env.SUPER_ADMIN_PASSWORD || 'admin123!').trim();
     const hash = await bcrypt.hash(defaultPassword, 10);
     
