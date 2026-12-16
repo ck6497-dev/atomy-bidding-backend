@@ -66,13 +66,13 @@ export async function renderTeam(container, me) {
   const openList = m => m.countries.filter(c => !c.to_month).map(c => c.country);
 
   function render() {
-    const sa = data.superAdmin;
+    const sa = data.canManage;
     const canCountries = me.perms.team.includes('e') || sa;
     const unassigned = meta.countries.filter(c => !data.members.some(m => m.active && openList(m).includes(c)));
     container.innerHTML = `
       <div class="page-header"><h2>👥 팀원·담당 국가</h2>
         <div class="logi-actions">${sa ? '<button class="btn btn-sm btn-secondary" id="t-import">초기값 붙여넣기</button><button class="btn btn-sm btn-primary" id="t-add">팀원 추가</button>' : ''}</div></div>
-      <p class="logi-note">추가·권한 변경은 최고관리자만 할 수 있습니다. 새 계정의 첫 비밀번호는 서버의 초기 비밀번호이며, 첫 로그인 때 바꿉니다. 초대 메일은 자동으로 가지 않습니다.</p>
+      <p class="logi-note">추가·권한 변경은 물류팀 담당자가 할 수 있습니다. 새 계정의 첫 비밀번호는 서버의 초기 비밀번호이며, 첫 로그인 때 바꿉니다. 초대 메일은 자동으로 가지 않습니다.</p>
       ${data.members.length && unassigned.length ? `<div class="card logi-card logi-error">담당자 미지정 국가: ${unassigned.join(', ')}</div>` : ''}
       <div class="card logi-card"><div class="logi-scroll"><table class="data-table logi-table">
         <thead><tr><th>이름</th><th>이메일</th><th>역할</th><th>담당 국가</th><th>상태</th><th></th></tr></thead>
@@ -88,7 +88,7 @@ export async function renderTeam(container, me) {
   }
 
   function edit(m) {
-    const sa = data.superAdmin;
+    const sa = data.canManage;
     const permRows = role => Object.entries(me.menus).map(([key, label]) => {
       const p = (m.perms && m.role === role ? m.perms : data.defaults[role])[key] || '';
       return `<tr><td>${label}</td><td><input type="checkbox" data-v="${key}" ${p.includes('v') ? 'checked' : ''}></td><td><input type="checkbox" data-e="${key}" ${p.includes('e') ? 'checked' : ''}></td></tr>`;
