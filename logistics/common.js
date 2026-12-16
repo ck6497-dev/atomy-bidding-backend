@@ -25,6 +25,33 @@ export function prevMonth(month) {
   return new Date(Date.UTC(y, m - 2, 1)).toISOString().slice(0, 7);
 }
 
+// 업체 정렬용 금액: 제출한 금액 합계와, 과거 SAP 물류비를 담당 국가 업체 수로 나눈 추정치 중 큰 값.
+// 큰 업체가 앞에 오고, 금액이 같으면 이름순
+export async function vendorOrder(db) {
+  const rows = async text => (await db.query(text)).rows;
+  const [vendors, assigned, sap, sent] = await Promise.all([
+    rows('SELECT v.id, v.name, i.type, i.active FROM logi_vendors v LEFT JOIN logi_vendor_info i ON i.forwarder_id = v.id'),
+    rows('SELECT forwarder_id, country FROM logi_vendor_countries'),
+    rows(`SELECT data->>'국가명' AS country, SUM((data->>'포워딩 비용 합계')::numeric)::float8 AS cost FROM logi_sap GROUP BY 1`),
+    rows(`SELECT s.forwarder_id, SUM(COALESCE(r.sea_cost, 0) + COALESCE(r.air_cost, 0))::float8 AS cost
+      FROM logi_rows r JOIN logi_submissions s ON s.id = r.submission_id WHERE s.status = 'submitted' GROUP BY 1`)
+  ]);
+  const countriesOf = v => {
+    if (v.active === false || v.type === 'other' || isReference(v.name)) return [];
+    if (v.type === 'broker') return [BROKER_ROW];
+    const list = assigned.filter(a => a.forwarder_id === v.id).map(a => a.country);
+    return list.length && hasWarehouseRow(v.name) ? [...list, WAREHOUSE_ROW] : list;
+  };
+  const mine = new Map(vendors.map(v => [v.id, countriesOf(v)]));
+  const shared = {};
+  for (const list of mine.values()) for (const c of list) shared[c] = (shared[c] || 0) + 1;
+  const score = new Map(vendors.map(v => {
+    const estimate = mine.get(v.id).reduce((t, c) => t + (sap.find(s => s.country === c)?.cost || 0) / shared[c], 0);
+    return [v.id, Math.max(estimate, sent.find(s => s.forwarder_id === v.id)?.cost || 0)];
+  }));
+  return (a, b) => (score.get(b.id) || 0) - (score.get(a.id) || 0) || a.name.localeCompare(b.name, 'ko');
+}
+
 // 메뉴별 권한: v = 보기, e = 수정
 export const MENUS = {
   checks: '내 확인 목록', confirm: '확인 현황(전체)', status: '제출 현황', history: '과거 내역 조회',

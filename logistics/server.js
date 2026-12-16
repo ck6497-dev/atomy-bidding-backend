@@ -6,7 +6,7 @@ import { COUNTRIES, COUNTRY_NAMES, REGION_OF, EXTRA_ROWS } from './master.js';
 import { defaultCountries } from './defaults.js';
 import { initExtraDB, registerExtra, buildChecks } from './extra.js';
 import { initVendorDB, findVendorByEmail, VENDOR_ROLE } from './vendors.js';
-import { HttpError, fail, lastMonth, checkMonth, getAccess, isReference, hasWarehouseRow, BROKER_ROW, WAREHOUSE_ROW } from './common.js';
+import { HttpError, fail, lastMonth, checkMonth, getAccess, isReference, hasWarehouseRow, vendorOrder, BROKER_ROW, WAREHOUSE_ROW } from './common.js';
 
 const TOLERANCE = 100;              // 인보이스 총액과의 허용 차이(원) - 임시 값
 const MAX_AMOUNT = 1e13;
@@ -361,6 +361,7 @@ export function createLogisticsRouter({ pool, authenticateToken }) {
       pool.query('SELECT f.submission_id, COUNT(*)::int AS n FROM logi_files f JOIN logi_submissions s ON s.id = f.submission_id WHERE s.month = $1 GROUP BY f.submission_id', [month]),
       pool.query('SELECT * FROM logi_vendor_info')
     ]);
+    vendors.rows.sort(await vendorOrder(pool));
     const list = vendors.rows.map(v => {
       const countries = rowsFor(v, assigned.rows.filter(a => a.forwarder_id === v.id).map(a => a.country), infos.rows.find(i => i.forwarder_id === v.id));
       const s = subs.rows.find(x => x.forwarder_id === v.id);
