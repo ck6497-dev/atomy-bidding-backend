@@ -1,0 +1,469 @@
+// 월 물류비·인보이스 취합 (1단계). 기존 입찰 기능과 분리해 둔다.
+import express from 'express';
+import ExcelJS from 'exceljs';
+import JSZip from 'jszip';
+import { COUNTRIES, COUNTRY_NAMES, REGION_OF, EXTRA_ROWS } from './master.js';
+
+const TOLERANCE = 100;              // 인보이스 총액과의 허용 차이(원) - 임시 값
+const MAX_AMOUNT = 1e13;
+const MAX_FILE = 20 * 1024 * 1024;
+const FILE_TYPES = ['pdf', 'xlsx', 'xls', 'jpg', 'jpeg', 'png'];
+const FIELDS = ['sea_cost', 'air_cost', 'sea_bl', 'air_bl'];
+const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+const isReference = name => String(name).includes('과경'); // 판토스 과경: 참고 항목, 합계 제외
+
+export async function initLogisticsDB(pool) {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS logi_vendor_countries (
+      forwarder_id VARCHAR(50) NOT NULL,
+      country VARCHAR(50) NOT NULL,
+      PRIMARY KEY (forwarder_id, country)
+    );
+    CREATE TABLE IF NOT EXISTS logi_submissions (
+      id SERIAL PRIMARY KEY,
+      forwarder_id VARCHAR(50) NOT NULL,
+      month CHAR(7) NOT NULL,
+      status VARCHAR(20) NOT NULL DEFAULT 'draft',
+      invoice_total BIGINT,
+      unlock_requested BOOLEAN NOT NULL DEFAULT FALSE,
+      submitted_at TIMESTAMPTZ,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE (forwarder_id, month)
+    );
+    CREATE TABLE IF NOT EXISTS logi_rows (
+      submission_id INT NOT NULL REFERENCES logi_submissions(id) ON DELETE CASCADE,
+      country VARCHAR(50) NOT NULL,
+      sea_cost BIGINT, air_cost BIGINT, sea_bl INT, air_bl INT,
+      position INT NOT NULL DEFAULT 0,
+      PRIMARY KEY (submission_id, country)
+    );
+    CREATE TABLE IF NOT EXISTS logi_files (
+      id SERIAL PRIMARY KEY,
+      submission_id INT NOT NULL REFERENCES logi_submissions(id) ON DELETE CASCADE,
+      filename VARCHAR(255) NOT NULL,
+      size INT NOT NULL,
+      content BYTEA NOT NULL,
+      uploaded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE (submission_id, filename)
+    );
+    CREATE TABLE IF NOT EXISTS logi_export_amounts (
+      country VARCHAR(50) NOT NULL,
+      month CHAR(7) NOT NULL,
+      amount BIGINT NOT NULL,
+      PRIMARY KEY (country, month)
+    );
+    CREATE TABLE IF NOT EXISTS logi_history (
+      id SERIAL PRIMARY KEY,
+      month CHAR(7) NOT NULL,
+      forwarder_id VARCHAR(50),
+      action VARCHAR(30) NOT NULL,
+      by_email VARCHAR(200) NOT NULL,
+      note TEXT,
+      at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+  console.log('✅ 월 물류비 테이블 준비 완료');
+}
+
+class HttpError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
+const fail = (status, message) => { throw new HttpError(status, message); };
+
+// 지난 달 (한국 시간 기준)
+function lastMonth() {
+  const now = new Date(Date.now() + 9 * 3600 * 1000);
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1)).toISOString().slice(0, 7);
+}
+function checkMonth(month) {
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month || '')) fail(400, '월 형식이 올바르지 않습니다.');
+  if (month > lastMonth()) fail(400, '지난 달까지만 선택할 수 있습니다.');
+  return month;
+}
+
+// 빈칸은 null, 그 외에는 0 이상의 정수만
+function toInt(value, label) {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(String(value).replace(/,/g, '').trim());
+  if (!Number.isInteger(n) || n < 0 || n > MAX_AMOUNT) fail(400, `${label}: 0 이상의 정수만 입력할 수 있습니다.`);
+  return n;
+}
+const num = v => (v === null || v === undefined ? null : Number(v));
+
+function verdict(sum, invoice) {
+  if (invoice === null) return { code: 'wait', label: '대기', diff: null };
+  const diff = invoice - sum;
+  if (diff === 0) return { code: 'ok', label: '일치', diff };
+  if (Math.abs(diff) <= TOLERANCE) return { code: 'ok', label: '일치(반올림 차이)', diff };
+  return { code: 'check', label: '확인 필요', diff };
+}
+
+function sendFile(res, filename, type, body) {
+  res.setHeader('Content-Type', type);
+  res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`);
+  res.send(Buffer.from(body));
+}
+
+async function workbookFile(res, filename, header, rows) {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('Sheet1');
+  ws.addRow(header);
+  rows.forEach(r => ws.addRow(r));
+  ws.getRow(1).font = { bold: true };
+  ws.columns.forEach(c => { c.width = 18; c.numFmt = '#,##0'; });
+  sendFile(res, filename, XLSX, await wb.xlsx.writeBuffer());
+}
+
+export function createLogisticsRouter({ pool, authenticateToken, requireAdmin, requireSuperAdmin, findForwarderIdByEmail }) {
+  const router = express.Router();
+  router.use(authenticateToken);
+
+  // 업체 계정은 로그인 정보로만 업체를 정한다 (요청값은 믿지 않음)
+  async function vendorOnly(req, res, next) {
+    if (req.user.role !== 'forwarder') return res.status(400).json({ error: '업체 계정 전용 화면입니다.' });
+    req.vendor = await findForwarderIdByEmail(pool, req.user.email);
+    if (!req.vendor) return res.status(404).json({ error: '연결된 업체가 없습니다. 담당자에게 문의해 주세요.' });
+    next();
+  }
+
+  async function loadSubmission(db, forwarderId, month) {
+    const s = (await db.query('SELECT * FROM logi_submissions WHERE forwarder_id = $1 AND month = $2', [forwarderId, month])).rows[0];
+    const countries = (await db.query('SELECT country FROM logi_vendor_countries WHERE forwarder_id = $1', [forwarderId])).rows
+      .map(r => r.country).sort((a, b) => COUNTRY_NAMES.indexOf(a) - COUNTRY_NAMES.indexOf(b));
+    let rows = [], files = [];
+    if (s) {
+      rows = (await db.query('SELECT * FROM logi_rows WHERE submission_id = $1 ORDER BY position', [s.id])).rows;
+      files = (await db.query('SELECT id, filename, size, uploaded_at FROM logi_files WHERE submission_id = $1 ORDER BY uploaded_at', [s.id])).rows;
+    }
+    rows = rows.map(r => ({ country: r.country, ...Object.fromEntries(FIELDS.map(f => [f, num(r[f])])) }));
+    if (!rows.length) rows = countries.map(country => ({ country, sea_cost: null, air_cost: null, sea_bl: null, air_bl: null }));
+    return {
+      id: s?.id || null,
+      month,
+      status: s?.status || 'draft',
+      saved: !!s,
+      invoice_total: num(s?.invoice_total),
+      unlock_requested: !!s?.unlock_requested,
+      submitted_at: s?.submitted_at || null,
+      rows, files
+    };
+  }
+
+  // 해당 월 문서를 만들거나 잠그고 가져온다. 제출된 문서는 수정 불가.
+  async function withDraft(forwarderId, month, work) {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('INSERT INTO logi_submissions (forwarder_id, month) VALUES ($1, $2) ON CONFLICT (forwarder_id, month) DO NOTHING', [forwarderId, month]);
+      const s = (await client.query('SELECT * FROM logi_submissions WHERE forwarder_id = $1 AND month = $2 FOR UPDATE', [forwarderId, month])).rows[0];
+      if (s.status === 'submitted') fail(409, '이미 제출했습니다. 수정하려면 잠금 해제를 요청해 주세요.');
+      const result = await work(client, s);
+      await client.query('UPDATE logi_submissions SET updated_at = NOW() WHERE id = $1', [s.id]);
+      await client.query('COMMIT');
+      return result;
+    } catch (e) {
+      await client.query('ROLLBACK');
+      throw e;
+    } finally {
+      client.release();
+    }
+  }
+
+  function parseRows(input) {
+    if (!Array.isArray(input) || input.length > COUNTRY_NAMES.length) fail(400, '입력 형식이 올바르지 않습니다.');
+    const seen = new Set();
+    return input.map(r => {
+      const country = String(r?.country || '');
+      if (!COUNTRY_NAMES.includes(country)) fail(400, `국가 목록에 없는 국가입니다: ${country}`);
+      if (seen.has(country)) fail(400, `같은 국가가 두 번 입력되었습니다: ${country}`);
+      seen.add(country);
+      return { country, ...Object.fromEntries(FIELDS.map(f => [f, toInt(r[f], country)])) };
+    });
+  }
+
+  async function saveRows(db, submissionId, rows, invoiceTotal) {
+    await db.query('DELETE FROM logi_rows WHERE submission_id = $1', [submissionId]);
+    for (const [i, r] of rows.entries()) {
+      await db.query('INSERT INTO logi_rows (submission_id, country, sea_cost, air_cost, sea_bl, air_bl, position) VALUES ($1,$2,$3,$4,$5,$6,$7)',
+        [submissionId, r.country, r.sea_cost, r.air_cost, r.sea_bl, r.air_bl, i]);
+    }
+    await db.query('UPDATE logi_submissions SET invoice_total = $1 WHERE id = $2', [invoiceTotal, submissionId]);
+  }
+
+  const log = (db, month, forwarderId, action, email, note = null) =>
+    db.query('INSERT INTO logi_history (month, forwarder_id, action, by_email, note) VALUES ($1,$2,$3,$4,$5)', [month, forwarderId, action, email, note]);
+
+  router.get('/meta', (req, res) => {
+    res.json({ countries: COUNTRY_NAMES, lastMonth: lastMonth(), tolerance: TOLERANCE });
+  });
+
+  // ── 업체 ──────────────────────────────────────────────
+  router.get('/my/:month', vendorOnly, async (req, res) => {
+    res.json({ vendor: req.vendor.name, ...await loadSubmission(pool, req.vendor.id, checkMonth(req.params.month)) });
+  });
+
+  router.put('/my/:month', vendorOnly, async (req, res) => {
+    const month = checkMonth(req.params.month);
+    const rows = parseRows(req.body.rows);
+    const invoice = toInt(req.body.invoice_total, '인보이스 총액');
+    await withDraft(req.vendor.id, month, (db, s) => saveRows(db, s.id, rows, invoice));
+    res.json({ message: '임시 저장했습니다.' });
+  });
+
+  router.post('/my/:month/submit', vendorOnly, async (req, res) => {
+    const month = checkMonth(req.params.month);
+    const rows = parseRows(req.body.rows);
+    const invoice = toInt(req.body.invoice_total, '인보이스 총액');
+    await withDraft(req.vendor.id, month, async (db, s) => {
+      if (!rows.length) fail(400, '국가를 1개 이상 입력해 주세요.');
+      if (rows.some(r => FIELDS.some(f => r[f] === null)) || invoice === null) fail(400, '빈칸이 있습니다. 없으면 0을 입력해 주세요.');
+      const count = (await db.query('SELECT COUNT(*)::int AS n FROM logi_files WHERE submission_id = $1', [s.id])).rows[0].n;
+      if (!count) fail(400, '인보이스 파일을 1개 이상 올려 주세요.');
+      const sum = rows.reduce((t, r) => t + r.sea_cost + r.air_cost, 0);
+      if (verdict(sum, invoice).code !== 'ok') fail(400, `입력 합계와 인보이스 총액이 ${(invoice - sum).toLocaleString('ko-KR')}원 다릅니다.`);
+      await saveRows(db, s.id, rows, invoice);
+      await db.query("UPDATE logi_submissions SET status = 'submitted', submitted_at = NOW(), unlock_requested = FALSE WHERE id = $1", [s.id]);
+      await log(db, month, req.vendor.id, 'submit', req.user.email);
+    });
+    res.json({ message: '제출했습니다.' });
+  });
+
+  router.post('/my/:month/unlock-request', vendorOnly, async (req, res) => {
+    const month = checkMonth(req.params.month);
+    const r = await pool.query("UPDATE logi_submissions SET unlock_requested = TRUE WHERE forwarder_id = $1 AND month = $2 AND status = 'submitted'", [req.vendor.id, month]);
+    if (!r.rowCount) fail(409, '제출한 건이 없습니다.');
+    await log(pool, month, req.vendor.id, 'unlock_request', req.user.email);
+    res.json({ message: '잠금 해제를 요청했습니다.' });
+  });
+
+  router.post('/my/:month/files', vendorOnly, express.raw({ type: 'application/octet-stream', limit: MAX_FILE }), async (req, res) => {
+    const month = checkMonth(req.params.month);
+    // eslint-disable-next-line no-control-regex
+    const name = String(req.query.name || '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').trim().slice(-200);
+    if (!name || !FILE_TYPES.includes(name.split('.').pop().toLowerCase())) fail(400, 'PDF, 엑셀, JPG, PNG 파일만 올릴 수 있습니다.');
+    if (!Buffer.isBuffer(req.body) || !req.body.length) fail(400, '빈 파일입니다.');
+    await withDraft(req.vendor.id, month, (db, s) => db.query(
+      `INSERT INTO logi_files (submission_id, filename, size, content) VALUES ($1,$2,$3,$4)
+       ON CONFLICT (submission_id, filename) DO UPDATE SET size = $3, content = $4, uploaded_at = NOW()`,
+      [s.id, name, req.body.length, req.body]));
+    res.json({ message: '업로드 완료' });
+  });
+
+  router.delete('/my/:month/files/:id', vendorOnly, async (req, res) => {
+    const month = checkMonth(req.params.month);
+    await withDraft(req.vendor.id, month, async (db, s) => {
+      const r = await db.query('DELETE FROM logi_files WHERE id = $1 AND submission_id = $2', [Number(req.params.id) || 0, s.id]);
+      if (!r.rowCount) fail(404, '파일을 찾을 수 없습니다.');
+    });
+    res.json({ message: '삭제했습니다.' });
+  });
+
+  router.get('/files/:id', async (req, res) => {
+    const file = (await pool.query(
+      'SELECT f.filename, f.content, s.forwarder_id FROM logi_files f JOIN logi_submissions s ON s.id = f.submission_id WHERE f.id = $1',
+      [Number(req.params.id) || 0])).rows[0];
+    if (file && req.user.role === 'forwarder') {
+      const mine = await findForwarderIdByEmail(pool, req.user.email);
+      if (mine?.id !== file.forwarder_id) fail(404, '파일을 찾을 수 없습니다.');
+    } else if (file && !['admin', 'super_admin'].includes(req.user.role)) {
+      fail(404, '파일을 찾을 수 없습니다.');
+    }
+    if (!file) fail(404, '파일을 찾을 수 없습니다.');
+    sendFile(res, file.filename, 'application/octet-stream', file.content);
+  });
+
+  // 엑셀 양식 (담당 국가가 미리 채워짐)
+  router.get('/my/:month/template', vendorOnly, async (req, res) => {
+    const month = checkMonth(req.params.month);
+    const data = await loadSubmission(pool, req.vendor.id, month);
+    await workbookFile(res, `물류비_${req.vendor.name}_${month}.xlsx`,
+      ['국가', '해상 비용', 'AIR 비용', '해상 B/L', 'AIR B/L'],
+      data.rows.map(r => [r.country, ...FIELDS.map(f => r[f])]));
+  });
+
+  // 올린 양식은 저장하지 않고 읽은 결과만 돌려준다
+  router.post('/my/:month/parse', vendorOnly, express.raw({ type: 'application/octet-stream', limit: MAX_FILE }), async (req, res) => {
+    const wb = new ExcelJS.Workbook();
+    try { await wb.xlsx.load(req.body); } catch { fail(400, '엑셀(xlsx) 파일을 읽을 수 없습니다.'); }
+    const rows = [], errors = [], seen = new Set();
+    wb.worksheets[0]?.eachRow((row, i) => {
+      if (i === 1) return;
+      const cell = n => { const v = row.getCell(n).value; return v && typeof v === 'object' ? v.result : v; };
+      const country = String(cell(1) ?? '').trim();
+      if (!country || country === '합계') return;
+      try {
+        if (!COUNTRY_NAMES.includes(country)) fail(400, `${country}: 국가 목록에 없습니다.`);
+        if (seen.has(country)) fail(400, `${country}: 같은 국가가 두 번 있습니다.`);
+        const item = { country, ...Object.fromEntries(FIELDS.map((f, k) => [f, toInt(cell(k + 2), country)])) };
+        seen.add(country);
+        rows.push(item);
+      } catch (e) {
+        errors.push(`${i}행 - ${e.message}`);
+      }
+    });
+    res.json({ rows, errors });
+  });
+
+  // ── 담당자 ────────────────────────────────────────────
+  async function monthOverview(month) {
+    const [vendors, assigned, subs, rows, files] = await Promise.all([
+      pool.query('SELECT id, name, email FROM forwarders ORDER BY name'),
+      pool.query('SELECT * FROM logi_vendor_countries'),
+      pool.query('SELECT * FROM logi_submissions WHERE month = $1', [month]),
+      pool.query('SELECT r.*, s.forwarder_id, s.status FROM logi_rows r JOIN logi_submissions s ON s.id = r.submission_id WHERE s.month = $1', [month]),
+      pool.query('SELECT f.submission_id, COUNT(*)::int AS n FROM logi_files f JOIN logi_submissions s ON s.id = f.submission_id WHERE s.month = $1 GROUP BY f.submission_id', [month])
+    ]);
+    const list = vendors.rows.map(v => {
+      const countries = assigned.rows.filter(a => a.forwarder_id === v.id).map(a => a.country)
+        .sort((a, b) => COUNTRY_NAMES.indexOf(a) - COUNTRY_NAMES.indexOf(b));
+      const s = subs.rows.find(x => x.forwarder_id === v.id);
+      const mine = rows.rows.filter(r => r.forwarder_id === v.id);
+      const sum = mine.reduce((t, r) => t + Number(r.sea_cost || 0) + Number(r.air_cost || 0), 0);
+      const invoice = num(s?.invoice_total);
+      return {
+        id: v.id, name: v.name, email: v.email, countries,
+        status: !s ? 'none' : s.status,
+        unlock_requested: !!s?.unlock_requested,
+        sum, invoice,
+        files: s ? (files.rows.find(f => f.submission_id === s.id)?.n || 0) : 0,
+        verdict: isReference(v.name) ? { code: 'ref', label: '참고', diff: null } : verdict(sum, invoice)
+      };
+    });
+    const targets = list.filter(v => v.countries.length || v.status !== 'none');
+    const summary = {
+      submitted: targets.filter(v => v.status === 'submitted').length,
+      draft: targets.filter(v => v.status === 'draft').length,
+      none: targets.filter(v => v.status === 'none').length,
+      check: targets.filter(v => v.verdict.code === 'check').length
+    };
+    summary.ready = targets.length > 0 && !summary.draft && !summary.none && !summary.check;
+    return { list, summary, rows: rows.rows };
+  }
+
+  router.get('/admin/status/:month', requireAdmin, async (req, res) => {
+    const month = checkMonth(req.params.month);
+    const { list, summary } = await monthOverview(month);
+    const amounts = (await pool.query('SELECT country, amount FROM logi_export_amounts WHERE month = $1', [month])).rows;
+    res.json({ vendors: list, summary, exportAmounts: Object.fromEntries(amounts.map(a => [a.country, Number(a.amount)])) });
+  });
+
+  router.get('/admin/vendor/:id/:month', requireAdmin, async (req, res) => {
+    res.json(await loadSubmission(pool, req.params.id, checkMonth(req.params.month)));
+  });
+
+  router.post('/admin/unlock/:id/:month', requireAdmin, async (req, res) => {
+    const month = checkMonth(req.params.month);
+    const r = await pool.query("UPDATE logi_submissions SET status = 'draft', unlock_requested = FALSE WHERE forwarder_id = $1 AND month = $2 AND status = 'submitted'", [req.params.id, month]);
+    if (!r.rowCount) fail(409, '제출된 건이 없습니다.');
+    await log(pool, month, req.params.id, 'unlock', req.user.email);
+    res.json({ message: '잠금을 해제했습니다.' });
+  });
+
+  router.put('/admin/countries/:id', requireSuperAdmin, async (req, res) => {
+    const countries = [...new Set(req.body.countries || [])];
+    if (countries.some(c => !COUNTRY_NAMES.includes(c))) fail(400, '국가 목록에 없는 국가가 있습니다.');
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('DELETE FROM logi_vendor_countries WHERE forwarder_id = $1', [req.params.id]);
+      for (const c of countries) await client.query('INSERT INTO logi_vendor_countries (forwarder_id, country) VALUES ($1, $2)', [req.params.id, c]);
+      await client.query('COMMIT');
+    } catch (e) {
+      await client.query('ROLLBACK');
+      throw e;
+    } finally {
+      client.release();
+    }
+    res.json({ message: '담당 국가를 저장했습니다.' });
+  });
+
+  router.put('/admin/export-amounts/:month', requireAdmin, async (req, res) => {
+    const month = checkMonth(req.params.month);
+    const entries = Object.entries(req.body.amounts || {}).filter(([c]) => COUNTRY_NAMES.includes(c))
+      .map(([c, v]) => [c, toInt(v, c)]);
+    for (const [country, amount] of entries) {
+      if (amount === null) await pool.query('DELETE FROM logi_export_amounts WHERE country = $1 AND month = $2', [country, month]);
+      else await pool.query('INSERT INTO logi_export_amounts (country, month, amount) VALUES ($1,$2,$3) ON CONFLICT (country, month) DO UPDATE SET amount = $3', [country, month, amount]);
+    }
+    res.json({ message: '수출금액을 저장했습니다.' });
+  });
+
+  // 제출 완료 건만 국가별로 합산 (과경 제외)
+  function byCountry(overview) {
+    const reference = new Set(overview.list.filter(v => isReference(v.name)).map(v => v.id));
+    const sums = {};
+    for (const r of overview.rows) {
+      if (r.status !== 'submitted' || reference.has(r.forwarder_id)) continue;
+      const t = sums[r.country] ||= { sea_cost: 0, air_cost: 0, sea_bl: 0, air_bl: 0 };
+      FIELDS.forEach(f => { t[f] += Number(r[f] || 0); });
+    }
+    return sums;
+  }
+
+  router.get('/admin/export/:month/:type', requireAdmin, async (req, res) => {
+    const month = checkMonth(req.params.month);
+    const { type } = req.params;
+    if (!['report', 'summary', 'erp', 'zip'].includes(type)) fail(404, '없는 형식입니다.');
+    const overview = await monthOverview(month);
+    const [year, mm] = month.split('-');
+
+    if (type === 'zip') {
+      const files = (await pool.query(
+        'SELECT f.filename, f.content, s.forwarder_id FROM logi_files f JOIN logi_submissions s ON s.id = f.submission_id WHERE s.month = $1', [month])).rows;
+      if (!files.length) fail(404, '올라온 인보이스가 없습니다.');
+      const zip = new JSZip();
+      for (const f of files) {
+        const vendor = (overview.list.find(v => v.id === f.forwarder_id)?.name || f.forwarder_id).replace(/[\\/:*?"<>|]/g, '_');
+        zip.file(`${year}년 ${Number(mm)}월 포워딩/${vendor}/${f.filename}`, f.content);
+      }
+      return sendFile(res, `인보이스_${month}.zip`, 'application/zip', await zip.generateAsync({ type: 'nodebuffer' }));
+    }
+
+    if (!overview.summary.ready) {
+      const reason = String(req.query.reason || '').trim();
+      if (!reason) fail(409, '미제출 또는 확인 필요 업체가 있습니다. 사유를 적고 내보내 주세요.');
+      await log(pool, month, null, `force_export_${type}`, req.user.email, reason);
+    }
+    const sums = byCountry(overview);
+    const all = [...COUNTRIES, ...EXTRA_ROWS];
+    const fmt = n => (n ? n.toLocaleString('en-US') : '');
+
+    if (type === 'erp') {
+      const lines = [['판매처', '판매처명', '국가코드', '국가명', '해상금액', 'Air 금액']];
+      all.forEach(c => lines.push([c.seller, c.sellerName, c.code, c.country, fmt(sums[c.country]?.sea_cost), fmt(sums[c.country]?.air_cost)]));
+      return sendFile(res, `ERP_${month}.XLS`, 'application/octet-stream', Buffer.from(lines.map(l => l.join('\t')).join('\r\n'), 'utf8'));
+    }
+
+    if (type === 'summary') {
+      const zero = { sea_cost: 0, air_cost: 0, sea_bl: 0, air_bl: 0 };
+      const total = { ...zero };
+      const rows = all.map(c => {
+        const t = sums[c.country] || zero;
+        FIELDS.forEach(f => { total[f] += t[f]; });
+        return [c.seller, c.sellerName, c.code, c.country, t.sea_cost, t.air_cost, t.sea_cost + t.air_cost, t.sea_bl, t.air_bl];
+      });
+      const invoice = overview.list.filter(v => v.status === 'submitted' && v.verdict.code !== 'ref').reduce((s, v) => s + (v.invoice || 0), 0);
+      const grand = total.sea_cost + total.air_cost;
+      rows.push(['', '', '', '합계', total.sea_cost, total.air_cost, grand, total.sea_bl, total.air_bl]);
+      rows.push(['', '', '', '인보이스 총액', '', '', invoice]);
+      rows.push(['', '', '', '차이', '', '', invoice - grand]);
+      return workbookFile(res, `취합_${month}.xlsx`, ['판매처', '판매처명', '국가코드', '국가명', '해상금액', 'Air 금액', '합계', '해상 BL건수', 'AIR BL건수'], rows);
+    }
+
+    const amounts = Object.fromEntries((await pool.query('SELECT country, amount FROM logi_export_amounts WHERE month = $1', [month])).rows.map(a => [a.country, Number(a.amount)]));
+    const rows = COUNTRY_NAMES.filter(c => sums[c] || amounts[c] !== undefined).map(c => {
+      const t = sums[c] || { sea_cost: 0, air_cost: 0, sea_bl: 0, air_bl: 0 };
+      return [c, REGION_OF[c], month, amounts[c] ?? null, t.sea_cost, t.air_cost, t.sea_cost + t.air_cost, t.sea_bl, t.air_bl];
+    });
+    return workbookFile(res, `물류비_보고서_${month}.xlsx`, ['country', 'region', 'month', 'export', 'sea_cost', 'air_cost', 'cost', 'sea_bl', 'air_bl'], rows);
+  });
+
+  router.use((err, req, res, next) => {
+    if (err.type === 'entity.too.large') return res.status(413).json({ error: '파일은 20MB 이하만 올릴 수 있습니다.' });
+    if (err.status) return res.status(err.status).json({ error: err.message });
+    console.error('월 물류비 오류:', err);
+    res.status(500).json({ error: '처리 중 오류가 발생했습니다.' });
+  });
+
+  return router;
+}

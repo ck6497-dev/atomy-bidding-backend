@@ -23,7 +23,8 @@ export function renderSidebar(container) {
       { path: '#/dashboard', icon: '📊', text: '대시보드' },
       { path: '#/routes', icon: '🗺️', text: '노선 관리' },
       { path: '#/forwarders', icon: '🏢', text: '포워더 관리' },
-      { path: '#/bidding', icon: '📋', text: '입찰 관리' }
+      { path: '#/bidding', icon: '📋', text: '입찰 관리' },
+      { path: '#/logi-status', icon: '📦', text: '월 물류비' }
     ];
     
     if (session.role === 'super_admin') {
@@ -31,7 +32,8 @@ export function renderSidebar(container) {
     }
   } else if (session.role === 'forwarder') {
     menuItems = [
-      { path: '#/rate-entry', icon: '📝', text: '운임 입력' }
+      { path: '#/rate-entry', icon: '📝', text: '운임 입력' },
+      { path: '#/logi-input', icon: '🚢', text: '월 물류비' }
     ];
   }
   

@@ -9,6 +9,8 @@ import { renderForwardersPage } from './pages/ForwardersPage.js';
 import { renderBiddingPage } from './pages/BiddingPage.js';
 import { renderRateEntryPage } from './pages/RateEntryPage.js';
 import { renderAdminsPage } from './pages/AdminsPage.js';
+import { renderLogiInputPage } from './pages/LogiInputPage.js';
+import { renderLogiStatusPage } from './pages/LogiStatusPage.js';
 
 document.addEventListener('DOMContentLoaded', () => {
   // 저장된 테마를 가장 먼저 적용 (화면 깜빡임 방지)
@@ -53,6 +55,10 @@ document.addEventListener('DOMContentLoaded', () => {
         return navigate(isAdmin() ? '#/dashboard' : '#/rate-entry');
       }
 
+      if (requiredRole === 'logi-vendor' && !isForwarder()) {
+        return navigate(isAdmin() ? '#/logi-status' : '#/login');
+      }
+
       if (requiredRole === 'forwarder') {
         // 메일 링크를 통해 특정 이메일로 접속 요청이 들어온 경우
         if (targetEmail && session && session.email !== targetEmail) {
@@ -87,6 +93,9 @@ document.addEventListener('DOMContentLoaded', () => {
   registerRoute('#/bidding', withLayout(renderBiddingPage, 'admin'));
   registerRoute('#/rate-entry', withLayout(renderRateEntryPage, 'forwarder'));
   registerRoute('#/admins', withLayout(renderAdminsPage, 'super_admin'));
+
+  registerRoute('#/logi-input', withLayout(renderLogiInputPage, 'logi-vendor'));
+  registerRoute('#/logi-status', withLayout(renderLogiStatusPage, 'admin'));
 
   // Initial navigation
   const session = getSession();
