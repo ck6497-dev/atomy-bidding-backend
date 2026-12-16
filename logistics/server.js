@@ -352,6 +352,7 @@ export function createLogisticsRouter({ pool, authenticateToken }) {
 
   // ── 담당자 ────────────────────────────────────────────
   async function monthOverview(month) {
+    const names = (await pool.query('SELECT f.filename, s.forwarder_id FROM logi_files f JOIN logi_submissions s ON s.id = f.submission_id WHERE s.month = $1 ORDER BY f.uploaded_at', [month])).rows;
     const [vendors, assigned, subs, rows, files, infos] = await Promise.all([
       pool.query('SELECT id, name, emails FROM logi_vendors ORDER BY name'),
       pool.query('SELECT * FROM logi_vendor_countries'),
@@ -371,6 +372,7 @@ export function createLogisticsRouter({ pool, authenticateToken }) {
         status: !s ? 'none' : s.status,
         unlock_requested: !!s?.unlock_requested,
         sum, invoice,
+        fileNames: names.filter(n => n.forwarder_id === v.id).map(n => n.filename),
         files: s ? (files.rows.find(f => f.submission_id === s.id)?.n || 0) : 0,
         verdict: isReference(v.name) ? { code: 'ref', label: '참고', diff: null } : verdict(sum, invoice)
       };

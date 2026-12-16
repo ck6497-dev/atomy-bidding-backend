@@ -2,6 +2,7 @@
 import '../styles/logistics.css';
 import { logiGet, logiSend, logiUpload, logiDownload, esc, won, monthLabel } from '../logiApi.js';
 import { showToast } from '../components/Toast.js';
+import { excelGrid } from './logi/grid.js';
 
 const FIELDS = [['sea_cost', '해상 비용(원)'], ['air_cost', 'AIR 비용(원)'], ['sea_bl', '해상 B/L'], ['air_bl', 'AIR B/L']];
 const deadline = m => { const [y, mm] = m.split('-').map(Number); return new Date(Date.UTC(y, mm, 10)).toISOString().slice(0, 10); };
@@ -23,76 +24,75 @@ export async function renderLogiInputPage(container) {
   const payload = () => ({ rows: data.rows, invoice_total: data.invoice_total });
 
   function cell(row, i, field, col) {
-    return `<td><input class="logi-num" inputmode="numeric" data-row="${i}" data-col="${col}" data-field="${field}"
+    return `<td><input class="logi-g" inputmode="numeric" data-row="${i}" data-col="${col}" data-field="${field}"
       value="${won(row[field])}" ${locked() ? 'readonly' : ''} aria-label="${esc(row.country)} ${FIELDS[col][1]}"></td>`;
   }
 
   function render() {
     const unused = meta.countries.filter(c => !data.rows.some(r => r.country === c));
-    const badge = locked() ? '<span class="badge badge-closed">제출 완료 (잠금)</span>' : '<span class="badge badge-preparing">작성 중</span>';
-    container.innerHTML = `
-      <div class="page-header">
-        <h2>🚢 ${monthLabel(month)} 물류비 입력 ${badge} <small class="logi-deadline">제출 마감 ${deadline(month)}</small></h2>
-        <div class="logi-actions">
-          <span>${esc(data.vendor)}</span>
-          <input type="month" id="logi-month" class="form-input" value="${month}" max="${meta.lastMonth}" aria-label="월 선택">
-        </div>
+    const badge = locked() ? '<span class="logi-pill green">제출 완료 (잠금)</span>' : '<span class="logi-pill yellow">작성 중</span>';
+    const due = deadline(month);
+    const day = '일월화수목금토'[new Date(due + 'T00:00:00Z').getUTCDay()];
+    container.innerHTML = `<div class="logi-page">
+      <div class="logi-title">
+        <h1>${monthLabel(month)} 물류비 입력</h1>${badge}
+        <span class="logi-note" style="margin:0">제출 마감 ${due} (${day})</span>
+        <span class="logi-push logi-actions"><b>${esc(data.vendor)}</b>
+          <input type="month" id="logi-month" class="form-input logi-auto" value="${month}" max="${meta.lastMonth}" aria-label="월 선택"></span>
       </div>
-      <p class="logi-note">세금계산서가 아니라 <b>인보이스</b>를 올려 주세요. 비용은 부가세 포함 금액입니다. 비용이 없는 칸은 0을 입력합니다.</p>
       <div class="logi-layout">
         <div>
-          <div class="card logi-card">
-            <div class="logi-card-head">
-              <h3>국가별 금액</h3>
-              <div class="logi-actions">
-                <button class="btn btn-sm btn-secondary" id="logi-template">엑셀 양식 내려받기</button>
-                ${locked() ? '' : '<label class="btn btn-sm btn-secondary">엑셀 파일 올리기<input type="file" id="logi-excel" accept=".xlsx" hidden></label>'}
-              </div>
+          <section class="logi-card">
+            <div class="logi-card-head"><h3>1. 국가별 금액</h3><span class="logi-note" style="margin:0">부가세 포함 금액, 원 단위</span></div>
+            <p class="logi-note">담당 국가가 미리 나와 있습니다. 해당 없는 국가는 0으로 두세요. 국가는 목록에서 고르기 때문에 이름을 잘못 적을 일이 없습니다.</p>
+            <div class="logi-guide"><b>엑셀처럼 입력</b><span>↓ 또는 Enter 아래 칸</span><span>→ ← 옆 칸</span><span>엑셀에서 복사해 붙여넣기 가능</span><span>숫자만 입력, 쉼표는 자동</span>
+              <span class="logi-push"><button class="btn btn-sm btn-secondary" id="logi-template">엑셀 양식 내려받기</button>
+              ${locked() ? '' : '<label class="btn btn-sm btn-secondary">엑셀 파일 올리기<input type="file" id="logi-excel" accept=".xlsx" hidden></label>'}</span>
             </div>
             <div class="logi-scroll">
-              <table class="data-table logi-table">
-                <thead><tr><th>국가</th>${FIELDS.map(f => `<th>${f[1]}</th>`).join('')}<th></th></tr></thead>
+              <table class="logi-table logi-sheet">
+                <thead><tr><th>국가</th>${FIELDS.map(f => `<th class="logi-right">${f[1]}</th>`).join('')}</tr></thead>
                 <tbody>
                   ${data.rows.map((row, i) => `<tr>
-                    <th scope="row">${esc(row.country)} <span class="logi-warn" data-warn="${i}"></span></th>
+                    <th scope="row">${esc(row.country)}${locked() ? '' : ` <button class="btn-icon" data-remove="${i}" aria-label="${esc(row.country)} 행 삭제" title="이 줄 빼기">✕</button>`}<span class="logi-warn" data-warn="${i}"></span></th>
                     ${FIELDS.map((f, col) => cell(row, i, f[0], col)).join('')}
-                    <td>${locked() ? '' : `<button class="btn-icon" data-remove="${i}" aria-label="${esc(row.country)} 행 삭제">✕</button>`}</td>
-                  </tr>`).join('') || '<tr><td colspan="6">담당 국가가 없습니다. 아래에서 국가를 추가해 주세요.</td></tr>'}
+                  </tr>`).join('') || '<tr><td colspan="5" class="logi-label">담당 국가가 없습니다. 아래에서 국가를 추가해 주세요.</td></tr>'}
                 </tbody>
-                <tfoot><tr><th scope="row">합계</th>${FIELDS.map(f => `<th data-total="${f[0]}"></th>`).join('')}<th></th></tr></tfoot>
+                <tfoot><tr><th scope="row">합계</th>${FIELDS.map(f => `<th class="logi-right" data-total="${f[0]}"></th>`).join('')}</tr></tfoot>
               </table>
             </div>
             <div id="logi-errors" class="logi-error"></div>
-            ${locked() ? '' : `<select id="logi-add" class="form-select"><option value="">+ 국가 추가</option>${unused.map(c => `<option>${c}</option>`).join('')}</select>`}
-          </div>
+            ${locked() ? '' : `<select id="logi-add" class="logi-textbtn" aria-label="국가 추가"><option value="">+ 국가 추가</option>${unused.map(c => `<option>${c}</option>`).join('')}</select>`}
+          </section>
 
-          <div class="card logi-card">
-            <h3>인보이스 업로드</h3>
-            ${locked() ? '' : `<label class="logi-drop" id="logi-drop">파일을 끌어다 놓거나 눌러서 선택하세요<br><small>PDF, 엑셀, JPG, PNG · 파일당 20MB 이하</small>
+          <section class="logi-card">
+            <div class="logi-card-head"><h3>2. 인보이스 업로드</h3><span class="logi-note" style="margin:0">세금계산서가 아니라 <b>인보이스</b>를 올려 주세요</span></div>
+            <p class="logi-note">업체별 폴더에 자동으로 저장되며, 다른 업체는 볼 수 없습니다.</p>
+            ${data.files.map(f => `<div class="logi-file">
+              <div><button class="logi-link" data-open="${f.id}" data-name="${esc(f.filename)}"><b>${esc(f.filename)}</b></button>
+                <div class="logi-sub">${(f.size / 1024).toFixed(0)}KB · ${new Date(f.uploaded_at).toLocaleString('ko-KR')} 업로드</div></div>
+              <span class="logi-pill green">업로드 완료</span>
+              ${locked() ? '' : `<label class="logi-textbtn">교체<input type="file" data-replace="${f.id}" accept=".pdf,.xlsx,.xls,.jpg,.jpeg,.png" hidden></label>
+              <button class="logi-textbtn logi-error" data-delete="${f.id}">삭제</button>`}
+            </div>`).join('')}
+            ${locked() ? '' : `<label class="logi-drop" id="logi-drop">PDF 또는 이미지를 여기로 끌어 놓거나 파일을 선택하세요<br><small>PDF, 엑셀, JPG, PNG · 파일당 20MB 이하</small>
               <input type="file" id="logi-files" multiple accept=".pdf,.xlsx,.xls,.jpg,.jpeg,.png" hidden></label>`}
-            <ul class="logi-files">
-              ${data.files.map(f => `<li>
-                <button class="logi-link" data-open="${f.id}" data-name="${esc(f.filename)}">${esc(f.filename)}</button>
-                <small>${(f.size / 1024).toFixed(0)}KB · ${new Date(f.uploaded_at).toLocaleString('ko-KR')}</small>
-                <span class="badge badge-active">업로드 완료</span>
-                ${locked() ? '' : `<button class="btn btn-sm btn-danger" data-delete="${f.id}">삭제</button>`}
-              </li>`).join('') || '<li><small>올린 파일이 없습니다.</small></li>'}
-            </ul>
-            <label class="form-label" for="logi-invoice">인보이스 총액(부가세 포함, 원)</label>
-            <input id="logi-invoice" class="form-input logi-num" inputmode="numeric" value="${won(data.invoice_total)}" ${locked() ? 'readonly' : ''}>
-          </div>
+            <div class="logi-field"><label for="logi-invoice">인보이스 총액(부가세 포함, 원)</label>
+              <input id="logi-invoice" class="logi-input logi-right" inputmode="numeric" value="${won(data.invoice_total)}" ${locked() ? 'readonly' : ''}></div>
+          </section>
         </div>
 
-        <aside class="card logi-card logi-side">
+        <aside class="logi-card logi-side">
           <h3>제출 전 확인</h3>
           <div id="logi-check"></div>
           ${locked()
             ? `<p>제출 완료: ${new Date(data.submitted_at).toLocaleString('ko-KR')}</p>
-               <button class="btn btn-secondary" id="logi-unlock" ${data.unlock_requested ? 'disabled' : ''}>${data.unlock_requested ? '잠금 해제 요청됨' : '잠금 해제 요청'}</button>`
-            : `<button class="btn btn-primary" id="logi-submit">제출하기</button>
-               <button class="btn btn-secondary" id="logi-save">임시 저장</button>`}
+               <button class="btn btn-secondary btn-block" id="logi-unlock" ${data.unlock_requested ? 'disabled' : ''}>${data.unlock_requested ? '잠금 해제 요청됨' : '잠금 해제 요청'}</button>`
+            : `<button class="btn btn-primary btn-block" id="logi-submit">제출하기</button>
+               <button class="logi-textbtn" id="logi-save">임시 저장</button>`}
+          <p class="logi-note" style="margin:0">제출 후 수정이 필요하면 담당자에게 잠금 해제를 요청하세요. 합계와 총액이 다르면 제출 전에 이곳에 차이 금액이 표시됩니다.</p>
         </aside>
-      </div>`;
+      </div></div>`;
     bind();
     update();
   }
@@ -107,17 +107,17 @@ export async function renderLogiInputPage(container) {
     });
     const sum = total('sea_cost') + total('air_cost');
     const diff = data.invoice_total === null ? null : data.invoice_total - sum;
+    const match = diff !== null && Math.abs(diff) <= meta.tolerance;
     const checks = [
-      ['인보이스 1개 이상 업로드', data.files.length > 0],
-      ['모든 칸 입력', data.rows.length > 0 && data.rows.every(r => FIELDS.every(([f]) => r[f] !== null))],
-      ['총액 차이 허용 범위', diff !== null && Math.abs(diff) <= meta.tolerance]
+      ['국가별 금액 입력 완료', data.rows.length > 0 && data.rows.every(r => FIELDS.every(([f]) => r[f] !== null))],
+      ['인보이스 업로드 완료', data.files.length > 0],
+      ['합계와 총액 일치', match]
     ];
     container.querySelector('#logi-check').innerHTML = `
-      ${data.rows.map(r => `<div class="logi-line"><span>${esc(r.country)}</span><span>${won(Number(r.sea_cost || 0) + Number(r.air_cost || 0))}</span></div>`).join('')}
-      <div class="logi-line logi-strong"><span>입력 합계</span><span>${won(sum)}</span></div>
-      <div class="logi-line"><span>인보이스 총액</span><span>${won(data.invoice_total) || '-'}</span></div>
-      <div class="logi-line ${diff !== null && Math.abs(diff) <= meta.tolerance ? 'logi-ok' : 'logi-error'}"><span>차이</span><span>${diff === null ? '-' : won(diff)}</span></div>
-      <ul class="logi-checklist">${checks.map(([t, ok]) => `<li class="${ok ? 'logi-ok' : ''}">${ok ? '✅' : '⬜'} ${t}</li>`).join('')}</ul>`;
+      <div class="logi-line"><span>국가별 합계</span><b>${won(sum)}원</b></div>
+      <div class="logi-line"><span>인보이스 총액</span><b>${data.invoice_total === null ? '-' : won(data.invoice_total) + '원'}</b></div>
+      <div class="logi-line logi-diff ${diff === null ? '' : match ? 'ok' : 'bad'}"><span>차이</span><span>${diff === null ? '-' : `${won(diff)}원 · ${match ? '일치' : '확인 필요'}`}</span></div>
+      <ul class="logi-checklist">${checks.map(([t, ok]) => `<li class="${ok ? 'logi-ok' : ''}">${ok ? '✔' : '○'} ${t}</li>`).join('')}</ul>`;
     const submit = container.querySelector('#logi-submit');
     if (submit) submit.disabled = !checks.every(c => c[1]);
   }
@@ -130,8 +130,6 @@ export async function renderLogiInputPage(container) {
     else data.rows[input.dataset.row][input.dataset.field] = value;
     dirty = true;
   }
-
-  const at = (row, col) => container.querySelector(`input[data-row="${row}"][data-col="${col}"]`);
 
   async function run(task, done) {
     try {
@@ -183,31 +181,20 @@ export async function renderLogiInputPage(container) {
       run(load);
     });
 
-    container.querySelectorAll('input.logi-num').forEach(input => {
-      input.addEventListener('focus', () => input.select());
-      input.addEventListener('input', () => { setValue(input, input.value); update(); });
-    });
-
-    container.querySelectorAll('input[data-row]').forEach(input => {
-      const row = Number(input.dataset.row), col = Number(input.dataset.col);
-      input.addEventListener('keydown', e => {
-        const move = { ArrowDown: [1, 0], ArrowUp: [-1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1], Enter: [e.shiftKey ? -1 : 1, 0] }[e.key];
-        if (!move) return;
-        e.preventDefault();
-        at(row + move[0], col + move[1])?.focus();
-      });
-      // 엑셀에서 복사한 여러 칸 붙여넣기
-      input.addEventListener('paste', e => {
-        const text = e.clipboardData.getData('text').replace(/\r/g, '').replace(/\n$/, '');
-        if (locked() || !/[\t\n]/.test(text)) return;
-        e.preventDefault();
-        text.split('\n').forEach((line, r) => line.split('\t').forEach((value, c) => {
-          const target = at(row + r, col + c);
-          if (target) setValue(target, value.trim().replace(/\.0+$/, ''));
-        }));
-        update();
-      });
-    });
+    container.querySelectorAll('input.logi-g, #logi-invoice').forEach(input =>
+      input.addEventListener('input', () => { setValue(input, input.value); update(); }));
+    excelGrid(container, (target, value) => { setValue(target, value); update(); });
+    container.querySelectorAll('[data-replace]').forEach(input => input.addEventListener('change', async () => {
+      const file = input.files[0];
+      if (!file) return;
+      await run(async () => {
+        await saveDraft();
+        const old = data.files.find(f => String(f.id) === input.dataset.replace);
+        await logiUpload(`/my/${month}/files?name=${encodeURIComponent(file.name)}`, file);
+        if (old && old.filename !== file.name) await logiSend('DELETE', `/my/${month}/files/${old.id}`);
+      }, '교체했습니다.');
+      await load();
+    }));
 
     on('#logi-add', 'change', e => {
       if (!e.target.value) return;
@@ -246,6 +233,6 @@ export async function renderLogiInputPage(container) {
   try {
     await load();
   } catch (e) {
-    container.innerHTML = `<div class="card logi-card">${esc(e.message)}</div>`;
+    container.innerHTML = `<div class="logi-page"><div class="logi-card">${esc(e.message)}</div></div>`;
   }
 }

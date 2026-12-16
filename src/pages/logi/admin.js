@@ -5,8 +5,6 @@ import { showToast } from '../../components/Toast.js';
 import { run } from './index.js';
 
 const TYPES = { forwarder: '포워더', broker: '관세사', other: '기타 거래처' };
-const boxes = (list, selected) => `<div class="logi-country-grid">${list.map(c => `<label><input type="checkbox" name="country" value="${c}" ${selected.includes(c) ? 'checked' : ''}> ${c}</label>`).join('')}</div>`;
-const checked = body => [...body.querySelectorAll('input[name="country"]:checked')].map(i => i.value);
 
 // 새 계정의 임시 비밀번호는 지금 한 번만 볼 수 있다
 function showAccounts(accounts) {
@@ -24,131 +22,234 @@ function showAccounts(accounts) {
 export async function renderVendors(container, me) {
   const meta = await logiGet('/meta');
   const canEdit = me.perms.vendors.includes('e');
-  let list, filter = 'all';
-  const load = async () => { list = await logiGet('/vendors'); render(); };
+  let list, filter = 'all', draft = null;
+  const blank = () => ({ name: '', type: 'forwarder', logins: [], taxEmails: [], countries: [], memo: '', active: true });
+  // 저장 전 수정 중인 값
+  const open = v => {
+    draft = { ...v, logins: v.logins.map(l => ({ ...l })), tax: v.taxEmails.length ? [...v.taxEmails] : [''], countries: [...v.countries] };
+    if (!draft.logins.length) draft.logins = [{ email: '' }];
+  };
+  const load = async keep => {
+    list = await logiGet('/vendors');
+    const found = list.find(v => v.id === keep || v.name === keep) || list[0];
+    open(found || blank());
+    render();
+  };
+
+  function detail() {
+    const d = draft, off = canEdit ? '' : 'disabled';
+    const rest = meta.countries.filter(c => !d.countries.includes(c));
+    return `<section class="logi-card">
+      <h3>${d.id ? esc(d.name) : '새 업체'}</h3>
+      <div class="logi-field"><label for="v-name">업체 이름</label><input class="logi-input" id="v-name" value="${esc(d.name)}" ${off}></div>
+      <div class="logi-field"><label for="v-type">업체 유형</label><select class="form-select" id="v-type" ${off}>${Object.entries(TYPES).map(([k, l]) => `<option value="${k}" ${d.type === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      <div class="logi-field"><span class="logi-label">세금계산서 수신 이메일 (1개 필수, 최대 3개)</span>
+        ${d.tax.map((e, i) => `<input class="logi-input" type="email" autocomplete="off" data-tax="${i}" value="${esc(e)}" placeholder="담당자@업체도메인" ${off}>`).join('')}
+        ${canEdit && d.tax.length < 3 ? '<button class="logi-dashed" id="v-add-tax">+ 이메일 추가</button>' : ''}
+        <div class="logi-note" style="margin:6px 0 0">세금계산서 요청 메일은 입력된 주소 모두에게 함께 보냅니다</div></div>
+      ${d.type === 'broker' ? '' : `<div class="logi-field"><span class="logi-label">기본 입력 국가 (다음 입력 화면부터 반영)</span>
+        <div class="logi-tags">${d.countries.map(c => `<span class="logi-pill blue">${c}${canEdit ? `<button data-drop="${c}" aria-label="${c} 빼기">✕</button>` : ''}</span>`).join('') || '<span class="logi-sub">(없음)</span>'}
+        ${canEdit ? `<select class="form-select logi-auto logi-tags-add" id="v-add-country" aria-label="국가 추가"><option value="">+ 추가</option>${rest.map(c => `<option>${c}</option>`).join('')}</select>` : ''}</div></div>`}
+      ${d.type === 'other' ? '<p class="logi-note">기타 거래처는 로그인하지 않습니다.</p>' : `<div class="logi-field"><span class="logi-label">로그인 계정 (최대 3개)</span>
+        ${d.logins.map((l, i) => `<div class="logi-line"><input class="logi-input" style="flex:1;width:auto" type="email" autocomplete="off" data-login="${i}" value="${esc(l.email)}" placeholder="담당자@업체도메인" ${off}>
+          ${canEdit && d.id && l.saved !== false && l.pending !== undefined && (!l.shared || l.pending) ? `<button class="logi-textbtn" data-reset="${esc(l.email)}">비밀번호 재설정</button>` : ''}</div>
+          ${l.shared ? '<div class="logi-sub">입찰과 같은 계정 (비밀번호도 같음)</div>' : l.pending ? '<div class="logi-sub">첫 로그인 전</div>' : ''}`).join('')}
+        ${canEdit && d.logins.length < 3 ? '<button class="logi-dashed" id="v-add-login">+ 계정 초대</button>' : ''}
+        <div class="logi-note" style="margin:6px 0 0">저장하면 새 계정의 임시 비밀번호가 한 번 보입니다. 초대 메일은 자동으로 가지 않습니다. 주소를 지우고 저장하면 그 계정은 빠집니다.</div></div>`}
+      <div class="logi-field"><label for="v-memo">메모</label><input class="logi-input" id="v-memo" value="${esc(d.memo)}" ${off}></div>
+      ${canEdit ? `<div class="logi-actions"><button class="btn btn-primary" id="v-save">저장</button>
+        ${d.id ? `<button class="btn ${d.active ? 'btn-danger' : 'btn-secondary'}" id="v-toggle">${d.active ? '사용 중지' : '다시 사용'}</button>` : ''}
+        <span class="logi-note" style="margin:0">중지해도 지난 기록은 남습니다</span></div>` : ''}
+    </section>`;
+  }
 
   function render() {
     const shown = list.filter(v => filter === 'all' || v.type === filter);
     container.innerHTML = `
-      <div class="page-header"><h2>🚚 물류비 업체 관리</h2>${canEdit ? '<button class="btn btn-sm btn-primary" id="v-add">업체 추가</button>' : ''}</div>
-      <p class="logi-note">월 물류비 전용 목록입니다. 입찰의 포워더 관리와는 연결되지 않습니다. 업체는 자기 것만 봅니다. 입찰과 같은 이메일이면 로그인 한 번으로 두 메뉴가 같이 보이고 비밀번호도 같습니다.</p>
-      <div class="card logi-card">
-        <div class="logi-actions">${[['all', '전체'], ...Object.entries(TYPES)].map(([k, l]) => `<button class="btn btn-sm ${filter === k ? 'btn-primary' : 'btn-secondary'}" data-filter="${k}">${l}</button>`).join('')}</div>
-        <div class="logi-scroll"><table class="data-table logi-table">
-          <thead><tr><th>업체</th><th>유형</th><th>로그인 이메일</th><th>기본 입력 국가</th><th>세금계산서 이메일</th><th>상태</th><th></th></tr></thead>
-          <tbody>${shown.map(v => `<tr>
-            <th scope="row">${esc(v.name)}</th><td>${TYPES[v.type]}</td>
-            <td class="logi-wrap">${v.type === 'other' ? '<small>로그인 없음</small>' : v.logins.map(l => `${esc(l.email)}${l.shared ? ' <small>(입찰과 같은 계정)</small>' : ''}${l.pending ? ' <small>(첫 로그인 전)</small>' : ''}`).join('<br>') || '<span class="logi-error">없음</span>'}</td>
-            <td class="logi-wrap">${v.type === 'broker' ? '관세사' : v.countries.map(esc).join(', ') || '(없음)'}</td>
-            <td class="logi-wrap">${v.taxEmails.map(esc).join('<br>') || '<span class="logi-error">없음</span>'}</td>
-            <td><span class="badge ${v.active ? 'badge-active' : 'badge-closed'}">${v.active ? '사용' : '중지'}</span></td>
-            <td>${canEdit ? `<button class="btn btn-sm btn-secondary" data-edit="${esc(v.id)}">수정</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="7">업체가 없습니다.</td></tr>'}</tbody>
-        </table></div>
+      <div class="logi-title"><h1>물류비 업체 관리</h1><span class="logi-note" style="margin:0">월 물류비 전용 목록 (입찰의 포워더 관리와 별개) · 업체는 자기 것만 봅니다</span>
+        ${canEdit ? '<button class="btn btn-primary logi-push" id="v-add">업체 추가</button>' : ''}</div>
+      <div class="logi-split">
+        <section class="logi-card">
+          <div class="logi-tags">${[['all', '전체'], ...Object.entries(TYPES)].map(([k, l]) => `<button class="logi-pill ${filter === k ? 'blue' : ''}" data-filter="${k}">${l}</button>`).join('')}</div>
+          <table class="logi-table"><thead><tr><th>업체</th><th>유형</th><th>기본 입력 국가</th><th>상태</th></tr></thead>
+            <tbody>${shown.map(v => `<tr data-pick="${esc(v.id)}" class="${v.id === draft.id ? 'selected' : ''}" tabindex="0">
+              <td><b>${esc(v.name)}</b></td><td>${TYPES[v.type]}</td>
+              <td>${v.type === 'broker' ? '관세사' : v.countries.length > 3 ? `${v.countries.slice(0, 3).join(', ')} 외 ${v.countries.length - 3}` : v.countries.join(', ') || '(없음)'}</td>
+              <td><span class="logi-pill ${v.active ? 'green' : ''}">${v.active ? '사용' : '중지'}</span></td></tr>`).join('') || '<tr><td colspan="4">업체가 없습니다.</td></tr>'}</tbody></table>
+        </section>
+        ${detail()}
       </div>`;
-    container.querySelectorAll('[data-filter]').forEach(b => b.addEventListener('click', () => { filter = b.dataset.filter; render(); }));
-    container.querySelector('#v-add')?.addEventListener('click', () => edit({ name: '', type: 'forwarder', logins: [], taxEmails: [], countries: [], memo: '', active: true }));
-    container.querySelectorAll('[data-edit]').forEach(b => b.addEventListener('click', () => edit(list.find(v => v.id === b.dataset.edit))));
+    bind();
   }
 
-  function edit(v) {
-    const three = (name, values) => [0, 1, 2].map(i => `<input class="form-input logi-wide" name="${name}" type="email" autocomplete="off" value="${esc(values[i] || '')}">`).join('');
-    const body = showModal({
-      title: v.id ? esc(v.name) : '업체 추가',
-      content: `<label class="form-label">업체 이름</label><input class="form-input logi-wide" id="v-name" value="${esc(v.name)}">
-        <label class="form-label">업체 유형</label><select class="form-select" id="v-type">${Object.entries(TYPES).map(([k, l]) => `<option value="${k}" ${v.type === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
-        <label class="form-label">로그인 이메일 (최대 3개, 기타 거래처는 로그인 없음)</label>${three('login', v.logins.map(l => l.email))}
-        ${v.logins.filter(l => !l.shared || l.pending).map(l => `<button class="btn btn-sm btn-secondary" data-reset="${esc(l.email)}">${esc(l.email)} 비밀번호 재발급</button>`).join(' ')}
-        <label class="form-label">세금계산서 수신 이메일 (최대 3개)</label>${three('tax', v.taxEmails)}
-        <label class="form-label">기본 입력 국가</label>${boxes(meta.countries, v.countries)}
-        <label class="form-label">메모</label><input class="form-input logi-wide" id="v-memo" value="${esc(v.memo)}">
-        <label><input type="checkbox" id="v-active" ${v.active ? 'checked' : ''}> 사용 (끄면 로그인과 제출 대상에서 빠지고 지난 기록은 남습니다)</label>
-        <div class="modal-footer"><button class="btn btn-primary" id="v-save">저장</button></div>`
-    });
-    const values = name => [...body.querySelectorAll(`input[name="${name}"]`)].map(i => i.value);
-    body.querySelectorAll('[data-reset]').forEach(b => b.addEventListener('click', async () => {
-      if (!confirm(`${b.dataset.reset} 의 비밀번호를 새로 만들까요?`)) return;
-      let account;
-      if (await run(async () => { account = await logiSend('POST', `/vendors/${v.id}/reset-password`, { email: b.dataset.reset }); })) { closeModal(); await run(load); showAccounts([account]); }
-    }));
-    body.querySelector('#v-save').addEventListener('click', async () => {
-      const payload = {
-        name: body.querySelector('#v-name').value, type: body.querySelector('#v-type').value,
-        memo: body.querySelector('#v-memo').value, active: body.querySelector('#v-active').checked,
-        loginEmails: values('login'), taxEmails: values('tax'), countries: checked(body)
-      };
-      let result;
-      if (await run(async () => { result = await logiSend(v.id ? 'PUT' : 'POST', v.id ? `/vendors/${v.id}` : '/vendors', payload); }, '저장했습니다.')) {
-        closeModal(); await run(load); showAccounts(result.created);
-      }
+  // 화면의 입력값을 draft 에 담는다 (다시 그려도 남도록)
+  function keep() {
+    const q = s => container.querySelector(s);
+    draft.name = q('#v-name').value;
+    draft.type = q('#v-type').value;
+    draft.memo = q('#v-memo').value;
+    container.querySelectorAll('[data-tax]').forEach(i => { draft.tax[i.dataset.tax] = i.value; });
+    container.querySelectorAll('[data-login]').forEach(i => {
+      const l = draft.logins[i.dataset.login];
+      if (l.email !== i.value) Object.assign(l, { email: i.value, saved: false, shared: false, pending: undefined });
     });
   }
-  await run(load);
+
+  async function save(active) {
+    keep();
+    const payload = {
+      name: draft.name, type: draft.type, memo: draft.memo, active,
+      loginEmails: draft.logins.map(l => l.email), taxEmails: draft.tax, countries: draft.countries
+    };
+    let result;
+    if (await run(async () => { result = await logiSend(draft.id ? 'PUT' : 'POST', draft.id ? `/vendors/${draft.id}` : '/vendors', payload); }, '저장했습니다.')) {
+      await run(() => load(draft.id || draft.name.trim()));
+      showAccounts(result.created);
+    }
+  }
+
+  function bind() {
+    const on = (sel, type, fn) => container.querySelectorAll(sel).forEach(el => el.addEventListener(type, e => fn(el, e)));
+    on('[data-filter]', 'click', el => { keep(); filter = el.dataset.filter; render(); });
+    on('[data-pick]', 'click', el => { open(list.find(v => v.id === el.dataset.pick)); render(); });
+    on('[data-pick]', 'keydown', (el, e) => { if (e.key === 'Enter') el.click(); });
+    on('#v-add', 'click', () => { open(blank()); render(); container.querySelector('#v-name').focus(); });
+    on('#v-type', 'change', () => { keep(); render(); });
+    on('#v-add-tax', 'click', () => { keep(); draft.tax.push(''); render(); });
+    on('#v-add-login', 'click', () => { keep(); draft.logins.push({ email: '' }); render(); });
+    on('[data-drop]', 'click', el => { keep(); draft.countries = draft.countries.filter(c => c !== el.dataset.drop); render(); });
+    on('#v-add-country', 'change', el => {
+      if (!el.value) return;
+      keep();
+      draft.countries = meta.countries.filter(c => draft.countries.includes(c) || c === el.value);
+      render();
+    });
+    on('[data-reset]', 'click', async el => {
+      if (!confirm(`${el.dataset.reset} 의 비밀번호를 새로 만들까요?`)) return;
+      let account;
+      if (await run(async () => { account = await logiSend('POST', `/vendors/${draft.id}/reset-password`, { email: el.dataset.reset }); })) showAccounts([account]);
+    });
+    on('#v-save', 'click', () => save(draft.active));
+    on('#v-toggle', 'click', () => {
+      if (!draft.active || confirm('이 업체의 로그인과 제출을 중지할까요?')) save(!draft.active);
+    });
+  }
+  await run(() => load());
 }
 
 export async function renderTeam(container, me) {
   const meta = await logiGet('/meta');
   const ROLES = { internal: '내부 담당자', team: '물류팀 담당자' };
   const thisMonth = new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 7);
-  let data;
-  const load = async () => { data = await logiGet('/team'); render(); };
+  let data, draft = null, search = '';
   const current = (m, month) => m.countries.filter(c => c.from_month <= month && (!c.to_month || c.to_month >= month)).map(c => c.country);
   const openList = m => m.countries.filter(c => !c.to_month).map(c => c.country);
+  // 저장한 적 없는 권한은 계정 종류에 따른 실제 권한을 보여 준다
+  const effective = m => m.perms || data.defaults[m.account_role === 'admin' || m.account_role === 'super_admin' ? 'team' : m.role];
+  const blank = () => ({ name: '', email: '', role: 'internal', active: true, countries: [], perms: null });
+  const open = m => { draft = { ...m, selected: openList(m), from: thisMonth, matrix: { ...(m.id ? effective(m) : data.defaults[m.role]) } }; };
+  const load = async keepName => {
+    data = await logiGet('/team');
+    open(data.members.find(m => m.id === keepName || m.name === keepName) || data.members[0] || blank());
+    render();
+  };
 
-  function render() {
-    const sa = data.canManage;
-    const canCountries = me.perms.team.includes('e') || sa;
-    const unassigned = meta.countries.filter(c => !data.members.some(m => m.active && openList(m).includes(c)));
-    container.innerHTML = `
-      <div class="page-header"><h2>👥 팀원·담당 국가</h2>
-        <div class="logi-actions">${sa ? '<button class="btn btn-sm btn-secondary" id="t-import">초기값 붙여넣기</button><button class="btn btn-sm btn-primary" id="t-add">팀원 추가</button>' : ''}</div></div>
-      <p class="logi-note">추가·권한 변경은 물류팀 담당자가 할 수 있습니다. 새 계정의 임시 비밀번호는 만든 직후 한 번만 보입니다. 첫 로그인 때 바꾸며, 초대 메일은 자동으로 가지 않습니다.</p>
-      ${data.members.length && unassigned.length ? `<div class="card logi-card logi-error">담당자 미지정 국가: ${unassigned.join(', ')}</div>` : ''}
-      <div class="card logi-card"><div class="logi-scroll"><table class="data-table logi-table">
-        <thead><tr><th>이름</th><th>이메일</th><th>역할</th><th>담당 국가</th><th>상태</th><th></th></tr></thead>
-        <tbody>${data.members.map(m => `<tr>
-          <th scope="row">${esc(m.name)}</th><td>${esc(m.email) || '<span class="logi-error">없음</span>'}</td><td>${ROLES[m.role]}</td>
-          <td class="logi-wrap">${current(m, thisMonth).map(esc).join(', ') || '-'}</td>
-          <td><span class="badge ${m.active ? 'badge-active' : 'badge-closed'}">${m.active ? '활성' : '중지'}</span></td>
-          <td>${sa || canCountries ? `<button class="btn btn-sm btn-secondary" data-edit="${m.id}">수정</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="6">아직 팀원이 없습니다. "초기값 붙여넣기"로 한 번에 넣을 수 있습니다.</td></tr>'}</tbody>
-      </table></div></div>`;
-    container.querySelector('#t-add')?.addEventListener('click', () => edit({ name: '', email: '', role: 'internal', active: true, countries: [], perms: null }));
-    container.querySelector('#t-import')?.addEventListener('click', importList);
-    container.querySelectorAll('[data-edit]').forEach(b => b.addEventListener('click', () => edit(data.members.find(m => String(m.id) === b.dataset.edit))));
+  function detail() {
+    const d = draft, sa = data.canManage, canCountries = sa || me.perms.team.includes('e');
+    const rest = me.assignable.filter(c => !d.selected.includes(c));
+    const rows = Object.entries(me.menus).map(([key, label]) => {
+      const p = d.matrix[key] || '';
+      return `<tr><td>${label}</td><td><input type="checkbox" data-v="${key}" aria-label="${label} 보기" ${p.includes('v') ? 'checked' : ''} ${sa ? '' : 'disabled'}></td>
+        <td><input type="checkbox" data-e="${key}" aria-label="${label} 수정" ${p.includes('e') ? 'checked' : ''} ${sa && p.includes('v') ? '' : 'disabled'}></td></tr>`;
+    }).join('');
+    return `<section class="logi-card">
+      <div class="logi-card-head"><h3>${d.id ? esc(d.name) : '새 팀원'}</h3><span class="logi-note" style="margin:0">${esc(d.email || '')}</span></div>
+      ${sa ? `<div class="logi-field"><label for="m-name">이름</label><input class="logi-input" id="m-name" value="${esc(d.name)}"></div>
+        <div class="logi-field"><label for="m-email">로그인 이메일</label><input class="logi-input" id="m-email" type="email" autocomplete="off" value="${esc(d.email || '')}"></div>
+        <div class="logi-field"><label for="m-role">역할</label><select class="form-select" id="m-role">${Object.entries(ROLES).map(([k, l]) => `<option value="${k}" ${d.role === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+          <div class="logi-note" style="margin:6px 0 0">역할을 바꾸면 아래 체크가 기본값으로 다시 채워집니다. 물류팀 담당자 계정은 입찰 화면도 볼 수 있는 관리자 계정이 됩니다.</div></div>` : ''}
+      <div class="logi-field"><span class="logi-label">담당 국가</span>
+        <div class="logi-tags">${d.selected.map(c => `<span class="logi-pill blue">${c}${canCountries ? `<button data-drop="${c}" aria-label="${c} 빼기">✕</button>` : ''}</span>`).join('') || '<span class="logi-sub">(없음)</span>'}
+          ${canCountries ? `<select class="form-select logi-auto logi-tags-add" id="m-add-country" aria-label="국가 추가"><option value="">+ 국가 추가</option>${rest.map(c => `<option>${c}</option>`).join('')}</select>` : ''}</div>
+        <label class="logi-note">바꾼 담당 국가를 적용할 월 <input type="month" class="form-input logi-auto" id="m-from" value="${d.from}"></label></div>
+      <div class="logi-field"><span class="logi-label">메뉴 권한</span>
+        <table class="logi-table"><thead><tr><th>메뉴</th><th>보기</th><th>수정</th></tr></thead><tbody>${rows}</tbody></table></div>
+      ${canCountries ? `<div class="logi-actions"><button class="btn btn-primary" id="m-save">저장</button>
+        ${sa && d.id ? `<button class="btn ${d.active ? 'btn-danger' : 'btn-secondary'}" id="m-toggle">${d.active ? '중지' : '다시 활성'}</button>` : ''}
+        ${sa && d.id && d.role === 'internal' && d.has_account ? '<button class="logi-textbtn" id="m-reset">비밀번호 재발급</button>' : ''}
+        <span class="logi-note" style="margin:0">변경하면 누가 언제 바꿨는지 기록됩니다</span></div>` : ''}
+    </section>`;
   }
 
-  function edit(m) {
-    const sa = data.canManage;
-    const permRows = role => Object.entries(me.menus).map(([key, label]) => {
-      const p = (m.perms && m.role === role ? m.perms : data.defaults[role])[key] || '';
-      return `<tr><td>${label}</td><td><input type="checkbox" data-v="${key}" ${p.includes('v') ? 'checked' : ''}></td><td><input type="checkbox" data-e="${key}" ${p.includes('e') ? 'checked' : ''}></td></tr>`;
-    }).join('');
-    const body = showModal({
-      title: m.id ? esc(m.name) : '팀원 추가',
-      content: `${sa ? `<label class="form-label">이름</label><input class="form-input logi-wide" id="m-name" value="${esc(m.name)}">
-          <label class="form-label">로그인 이메일</label><input class="form-input logi-wide" id="m-email" type="email" value="${esc(m.email || '')}">
-          <label class="form-label">역할</label><select class="form-select" id="m-role">${Object.entries(ROLES).map(([k, l]) => `<option value="${k}" ${m.role === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
-          <p class="logi-note">물류팀 담당자 계정은 기존 입찰 화면(대시보드 등)도 볼 수 있는 관리자 계정이 됩니다.</p>` : ''}
-        <label class="form-label">담당 국가</label>${boxes(me.assignable, openList(m))}
-        <label class="form-label">담당 국가 적용 시작 월</label><input type="month" class="form-input" id="m-from" value="${thisMonth}">
-        ${sa ? `<label class="form-label">메뉴 권한</label><table class="data-table logi-table"><thead><tr><th>메뉴</th><th>보기</th><th>수정</th></tr></thead><tbody id="m-perms">${permRows(m.role)}</tbody></table>
-          <label><input type="checkbox" id="m-active" ${m.active ? 'checked' : ''}> 활성 (끄면 내부 담당자는 로그인할 수 없습니다)</label>` : ''}
-        ${sa && m.id && m.role === 'internal' && m.has_account ? '<button class="btn btn-sm btn-secondary" id="m-reset">비밀번호 재발급</button>' : ''}
-        <div class="modal-footer"><button class="btn btn-primary" id="m-save">저장</button></div>`
+  const matches = m => !search || `${m.name} ${m.email || ''}`.toLowerCase().includes(search.toLowerCase());
+
+  function render() {
+    const unassigned = meta.countries.filter(c => !data.members.some(m => m.active && openList(m).includes(c)));
+    container.innerHTML = `
+      <div class="logi-title"><h1>팀원 관리</h1><span class="logi-note" style="margin:0">역할은 시작 템플릿이고 메뉴별로 따로 조정할 수 있습니다</span>
+        ${data.canManage ? '<span class="logi-push logi-actions"><button class="btn btn-secondary" id="t-import">초기값 붙여넣기</button><button class="btn btn-primary" id="t-add">팀원 추가</button></span>' : ''}</div>
+      ${data.members.length && unassigned.length ? `<div class="logi-card logi-error">담당자 미지정 국가: ${unassigned.join(', ')}</div>` : ''}
+      <div class="logi-split">
+        <section class="logi-card">
+          <div class="logi-card-head"><h3>팀원 목록</h3><input class="form-input logi-auto logi-push" id="t-search" placeholder="이름 또는 이메일 검색" value="${esc(search)}"></div>
+          <table class="logi-table"><thead><tr><th>이름</th><th>역할</th><th>담당 국가</th><th>상태</th></tr></thead>
+            <tbody>${data.members.map(m => `<tr data-pick="${m.id}" class="${m.id === draft.id ? 'selected' : ''}" tabindex="0" ${matches(m) ? '' : 'hidden'}>
+              <td><b>${esc(m.name)}</b></td><td>${ROLES[m.role]}</td><td>${current(m, thisMonth).map(esc).join(', ') || '-'}</td>
+              <td><span class="logi-pill ${m.active ? 'green' : ''}">${m.active ? '활성' : '중지'}</span></td></tr>`).join('') || '<tr><td colspan="4">아직 팀원이 없습니다. "초기값 붙여넣기"로 한 번에 넣을 수 있습니다.</td></tr>'}</tbody></table>
+        </section>
+        ${detail()}
+      </div>`;
+    bind();
+  }
+
+  function keep() {
+    const q = s => container.querySelector(s);
+    if (q('#m-name')) Object.assign(draft, { name: q('#m-name').value, email: q('#m-email').value, role: q('#m-role').value });
+    draft.from = q('#m-from').value || thisMonth;
+  }
+
+  async function save(active) {
+    keep();
+    const payload = { id: draft.id, countries: draft.selected, from: draft.from };
+    if (data.canManage) Object.assign(payload, { name: draft.name, email: draft.email, role: draft.role, active, perms: draft.matrix });
+    let result;
+    if (await run(async () => { result = await logiSend('PUT', '/team', payload); }, `저장했습니다. (담당 국가는 ${monthLabel(payload.from)}부터)`)) {
+      await run(() => load(result.id));
+      showAccounts(result.created);
+    }
+  }
+
+  function bind() {
+    const on = (sel, type, fn) => container.querySelectorAll(sel).forEach(el => el.addEventListener(type, e => fn(el, e)));
+    on('[data-pick]', 'click', el => { open(data.members.find(m => String(m.id) === el.dataset.pick)); render(); });
+    on('[data-pick]', 'keydown', (el, e) => { if (e.key === 'Enter') el.click(); });
+    on('#t-search', 'input', el => {
+      search = el.value;
+      container.querySelectorAll('[data-pick]').forEach(tr => { tr.hidden = !matches(data.members.find(m => String(m.id) === tr.dataset.pick)); });
     });
-    body.querySelector('#m-role')?.addEventListener('change', e => { body.querySelector('#m-perms').innerHTML = permRows(e.target.value); });
-    body.querySelector('#m-reset')?.addEventListener('click', async () => {
+    on('#t-add', 'click', () => { open(blank()); render(); container.querySelector('#m-name').focus(); });
+    on('#t-import', 'click', importList);
+    on('#m-role', 'change', () => { keep(); draft.matrix = { ...data.defaults[draft.role] }; render(); });
+    on('[data-drop]', 'click', el => { keep(); draft.selected = draft.selected.filter(c => c !== el.dataset.drop); render(); });
+    on('#m-add-country', 'change', el => {
+      if (!el.value) return;
+      keep();
+      draft.selected = me.assignable.filter(c => draft.selected.includes(c) || c === el.value);
+      render();
+    });
+    on('[data-v]', 'change', el => {
+      const key = el.dataset.v, edit = container.querySelector(`[data-e="${key}"]`);
+      if (el.checked) draft.matrix[key] = 'v'; else { delete draft.matrix[key]; edit.checked = false; }
+      edit.disabled = !el.checked;
+    });
+    on('[data-e]', 'change', el => { draft.matrix[el.dataset.e] = el.checked ? 've' : 'v'; });
+    on('#m-save', 'click', () => save(draft.active));
+    on('#m-toggle', 'click', () => {
+      if (!draft.active || confirm('이 팀원을 중지할까요? 내부 담당자는 로그인할 수 없게 됩니다.')) save(!draft.active);
+    });
+    on('#m-reset', 'click', async () => {
       let account;
-      if (confirm('비밀번호를 새로 만들까요?') && await run(async () => { account = await logiSend('POST', `/team/${m.id}/reset-password`); })) { closeModal(); showAccounts([account]); }
-    });
-    body.querySelector('#m-save').addEventListener('click', async () => {
-      const payload = { id: m.id, countries: checked(body), from: body.querySelector('#m-from').value };
-      if (sa) {
-        const perms = {};
-        body.querySelectorAll('[data-v]').forEach(v => { if (v.checked) perms[v.dataset.v] = body.querySelector(`[data-e="${v.dataset.v}"]`).checked ? 've' : 'v'; });
-        Object.assign(payload, { name: body.querySelector('#m-name').value, email: body.querySelector('#m-email').value, role: body.querySelector('#m-role').value, active: body.querySelector('#m-active').checked, perms });
-      }
-      let result;
-      if (await run(async () => { result = await logiSend('PUT', '/team', payload); }, `저장했습니다. (${monthLabel(payload.from)}부터)`)) { closeModal(); await run(load); showAccounts(result.created); }
+      if (confirm('비밀번호를 새로 만들까요?') && await run(async () => { account = await logiSend('POST', `/team/${draft.id}/reset-password`); })) showAccounts([account]);
     });
   }
 
@@ -167,9 +268,9 @@ export async function renderTeam(container, me) {
         if (result.errors.length) alert(`반영하지 못한 항목\n${result.errors.join('\n')}`);
         closeModal();
       });
-      await run(load);
+      await run(() => load(draft.id));
       showAccounts(result?.created);
     });
   }
-  await run(load);
+  await run(() => load());
 }

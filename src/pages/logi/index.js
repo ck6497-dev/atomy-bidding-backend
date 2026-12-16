@@ -31,9 +31,10 @@ export function renderLogiPage(name, page = PAGES[name]) {
     container.innerHTML = `
       ${inGroup ? `<nav class="logi-tabs">${tabs.map(([key, label]) => `<a href="#/logi-${key}" class="${key === name ? 'active' : ''}">${label}</a>`).join('')}</nav>` : ''}
       <div class="logi-body"></div>`;
+    container.innerHTML = `<div class="logi-page">${container.innerHTML}</div>`;
     const body = container.querySelector('.logi-body');
     if (!allowed) {
-      body.innerHTML = '<div class="card logi-card">이 메뉴의 권한이 없습니다. 최고관리자에게 요청해 주세요.</div>';
+      body.innerHTML = '<div class="logi-card">이 메뉴의 권한이 없습니다. 최고관리자에게 요청해 주세요.</div>';
       return;
     }
     await page(body, me);

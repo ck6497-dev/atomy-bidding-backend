@@ -1,5 +1,27 @@
 import { getSession } from '../store.js';
 import { navigate, getCurrentRoute } from '../router.js';
+import { logiGet } from '../logiApi.js';
+import '../styles/logi-frame.css';
+
+// 권한이 없는 월 물류비 메뉴는 숨기고, 처리 안 한 신규 제품 수를 표시한다
+async function applyPermissions(container) {
+  try {
+    const { perms } = await logiGet('/me');
+    const allowed = {
+      '#/logi-status': ['status', 'confirm', 'checks', 'history', 'extra'], '#/logi-vendors': ['vendors'],
+      '#/logi-data': ['sap', 'shipment', 'packing'], '#/logi-team': ['team']
+    };
+    for (const [path, keys] of Object.entries(allowed)) {
+      const link = container.querySelector(`[href="${path}"]`);
+      if (link && !keys.some(k => perms[k])) link.remove();
+    }
+    const data = container.querySelector('[href="#/logi-data"]');
+    if (!data || !(perms.shipment || perms.packing)) return;
+    const { list, hasPacking } = await logiGet('/new-products');
+    const count = hasPacking ? list.filter(i => i.status === '신규').length : 0;
+    if (count) data.insertAdjacentHTML('beforeend', `<span class="sidebar-badge">${count}</span>`);
+  } catch { /* 메뉴 표시는 실패해도 화면 사용에 지장 없음 */ }
+}
 
 // C3 수정: 이전 hashchange 리스너 참조를 저장하여 재호출 시 제거
 let _previousHashChangeHandler = null;
@@ -27,7 +49,7 @@ export function renderSidebar(container) {
       { path: '#/logi-status', icon: '📦', text: '월 물류비' },
       { path: '#/logi-vendors', icon: '🚚', text: '물류비 업체 관리' },
       { path: '#/logi-data', icon: '🗂️', text: '자료 관리' },
-      { path: '#/logi-team', icon: '👥', text: '팀원·담당 국가' }
+      { path: '#/logi-team', icon: '👥', text: '팀원 관리' }
     ];
     
     if (session.role === 'super_admin') {
@@ -83,6 +105,7 @@ export function renderSidebar(container) {
   });
   
   updateActiveState();
+  if (session.role !== 'forwarder' && session.role !== 'logi_vendor') applyPermissions(container);
   
   // C3: 새 리스너를 등록하고 참조 저장
   _previousHashChangeHandler = updateActiveState;

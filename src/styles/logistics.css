@@ -1,47 +1,126 @@
-.logi-card { padding: 1.25rem; margin-bottom: 1rem; }
-.logi-card-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 0.75rem; }
-.logi-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.logi-note { color: var(--text-secondary); margin-bottom: 0.75rem; font-size: var(--font-sm); }
-.logi-layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 1rem; align-items: start; }
-@media (max-width: 1100px) { .logi-layout { grid-template-columns: 1fr; } }
-.logi-side { display: flex; flex-direction: column; gap: 8px; position: sticky; top: 80px; }
-.logi-scroll { overflow-x: auto; margin-bottom: 0.75rem; }
-.logi-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-.logi-table th, .logi-table td { padding: 6px 8px; }
-.logi-table th { white-space: nowrap; }
-.logi-table input.logi-num { width: 100%; min-width: 80px; padding: 6px; border: 1px solid var(--border-color); border-radius: 4px; background: var(--bg-secondary); color: var(--text-primary); }
-input.logi-num { text-align: right; }
+/* 월 물류비·자료 관리 화면 (시안 기준). 입찰 화면에는 적용되지 않는다 */
+.logi-page { max-width: 1160px; margin: 0 auto; padding: 0 4px; font-family: 'Noto Sans KR', system-ui, sans-serif; font-size: 14px; }
+[data-theme="light"] .logi-page, [data-theme="light"] #modal-container {
+  --accent: #2457c5; --accent-hover: #173a8a; --accent-glow: rgba(36, 87, 197, .15);
+  --text-primary: #18212f; --text-secondary: #4a5568; --border-color: #dde2ea; --border-light: #c5ccd8;
+  --success: #176a40; --danger: #a3231b; --warning: #8a5a00; color: #18212f;
+}
+.logi-title { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 20px; }
+.logi-title h1 { font-size: 24px; font-weight: 700; margin: 0; }
+.logi-push { margin-left: auto; }
+.logi-card { background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 12px; padding: 22px; margin-bottom: 20px; min-width: 0; }
+.logi-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 12px; }
+.logi-card h3 { font-size: 18px; font-weight: 700; margin: 0; }
+.logi-card > h3 { margin-bottom: 12px; }
+.logi-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.logi-note { color: var(--text-secondary); margin-bottom: 12px; font-size: 13px; }
+
+.logi-page .btn, #modal-container .btn { border-radius: 10px; font-weight: 700; padding: 11px 18px; }
+.logi-page .btn:hover { transform: none; }
+.logi-page .btn-sm, #modal-container .btn-sm { padding: 7px 14px; font-size: 13px; }
+.logi-page .btn-primary, #modal-container .btn-primary { background: var(--accent); color: #fff; border: 1px solid var(--accent); }
+.logi-page .btn-secondary, #modal-container .btn-secondary { background: var(--bg-secondary); color: var(--accent); border: 1px solid var(--accent); }
+.logi-page .btn-danger { background: var(--bg-secondary); color: var(--danger); border: 1px solid var(--danger); }
+.logi-page .btn-block { width: 100%; padding: 14px; font-size: 15px; }
+.logi-textbtn { background: none; border: none; color: var(--accent); font: inherit; font-weight: 700; cursor: pointer; padding: 6px 0; }
+.logi-textbtn:disabled { opacity: .4; cursor: default; }
+.logi-dashed { border: 1px dashed var(--accent); background: transparent; color: var(--accent); border-radius: 8px; padding: 8px 12px; font: inherit; cursor: pointer; }
+.logi-input, .logi-page .form-input, .logi-page .form-select { height: 44px; border: 1px solid var(--border-light); border-radius: 8px; padding: 0 12px; background: var(--bg-secondary); color: var(--text-primary); font: inherit; }
+.logi-page textarea.form-input { height: auto; padding: 10px 12px; }
+.logi-page .logi-auto { width: auto; }
+
+.logi-pill { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; white-space: nowrap; background: #eef0f3; color: #44505f; }
+.logi-pill.green { background: #e0f3e8; color: #176a40; }
+.logi-pill.yellow { background: #fff3d6; color: #8a5a00; }
+.logi-pill.red { background: #fde7e5; color: #a3231b; }
+.logi-pill.blue { background: #e7eefc; color: #1f4aa8; }
+button.logi-pill { border: 1px solid transparent; cursor: pointer; padding: 6px 14px; font-size: 13px; font-family: inherit; }
+button.logi-pill.blue { border-color: #2457c5; }
+
+.logi-scroll { overflow-x: auto; margin-bottom: 8px; }
+.logi-table { width: 100%; border-collapse: collapse; font-size: 13px; background: transparent; }
+.logi-table th, .logi-table td { padding: 9px 8px; border-bottom: 1px solid #e6eaf0; text-align: left; vertical-align: middle; word-break: keep-all; overflow-wrap: break-word; }
+.logi-table thead th { color: var(--text-secondary); font-weight: 500; background: transparent; text-transform: none; }
+.logi-table tfoot th { border-top: 2px solid var(--text-primary); border-bottom: none; font-weight: 700; }
+.logi-table tr[data-pick] { cursor: pointer; }
+.logi-table tr.selected > * { background: #e7eefc; color: #18212f; }
+.logi-table th.logi-right, .logi-table td.logi-right { text-align: right; }
 .logi-right { text-align: right; white-space: nowrap; }
-.logi-wrap { max-width: 260px; }
-.logi-line { display: flex; justify-content: space-between; gap: 8px; }
-.logi-strong { font-weight: 700; border-top: 1px solid var(--border-color); padding-top: 6px; }
-.logi-checklist { list-style: none; margin-top: 8px; }
+.logi-table .btn { white-space: nowrap; }
+.logi-page .logi-table .btn-sm { padding: 4px 8px; font-size: 12px; border-radius: 8px; }
+.logi-table .logi-pill, .logi-nowrap { white-space: nowrap; }
+.logi-compact { font-size: 12px; }
+.logi-table.logi-compact th, .logi-table.logi-compact td { padding: 7px 4px; }
+
+/* 엑셀처럼 입력하는 표 */
+.logi-guide { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; background: #eef0f3; color: #44505f; border-radius: 8px; padding: 8px 12px; margin-bottom: 12px; font-size: 13px; }
+.logi-guide .logi-push { display: flex; gap: 8px; flex-wrap: wrap; }
+.logi-table.logi-sheet td { padding: 0; border: 1px solid #dde2ea; }
+.logi-table.logi-sheet td.logi-label { padding: 0 10px; }
+.logi-table.logi-sheet tbody th { border: 1px solid #dde2ea; padding: 0 10px; font-weight: 500; white-space: nowrap; }
+.logi-g { width: 100%; min-width: 70px; height: 40px; border: none; border-radius: 0; background: var(--bg-secondary); color: var(--text-primary); padding: 0 12px; font: inherit; text-align: right; }
+.logi-g.text { text-align: left; }
+.logi-g:focus { outline: 2px solid var(--accent); outline-offset: -2px; background: #f4f8ff; color: #18212f; }
+
+.logi-layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 20px; align-items: start; }
+@media (max-width: 1100px) { .logi-layout { grid-template-columns: 1fr; } }
+.logi-side { display: flex; flex-direction: column; gap: 10px; position: sticky; top: 70px; }
+.logi-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 20px; align-items: start; }
+.logi-split.narrow { grid-template-columns: 300px minmax(0, 1fr); }
+@media (max-width: 1000px) { .logi-split, .logi-split.narrow { grid-template-columns: 1fr; } }
+.logi-three { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 20px; margin-bottom: 20px; }
+.logi-three .logi-card { margin: 0; display: flex; flex-direction: column; align-items: stretch; gap: 8px; }
+.logi-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 20px; margin-bottom: 20px; }
+@media (max-width: 800px) { .logi-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.logi-stats .logi-card { margin: 0; padding: 18px 20px; }
+.logi-stats b { display: block; font-size: 28px; margin-top: 4px; }
+.logi-stats b small { font-size: 14px; font-weight: 500; color: var(--text-secondary); }
+.logi-half { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; align-items: start; }
+@media (max-width: 900px) { .logi-half { grid-template-columns: 1fr; } }
+
+.logi-line { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.logi-diff { border-radius: 8px; padding: 10px 12px; font-weight: 700; background: #eef0f3; color: #44505f; }
+.logi-diff.ok { background: #e0f3e8; color: #176a40; }
+.logi-diff.bad { background: #fde7e5; color: #a3231b; }
+.logi-checklist { list-style: none; margin: 4px 0; padding: 0; line-height: 2; color: var(--text-secondary); }
+.logi-checklist li.logi-ok { color: var(--success); }
 .logi-ok { color: var(--success); }
 .logi-error { color: var(--danger); }
-.logi-warn { display: block; color: var(--warning); font-weight: 400; font-size: 12px; }
-.logi-drop { display: block; border: 2px dashed var(--border-light); border-radius: 8px; padding: 1.25rem; text-align: center; cursor: pointer; margin: 0.75rem 0; }
-.logi-files { list-style: none; margin: 0.5rem 0 1rem; }
+.logi-warn { display: inline-block; margin-left: 6px; color: var(--warning); font-weight: 400; font-size: 12px; }
+.logi-drop { display: block; border: 2px dashed var(--border-light); border-radius: 10px; padding: 20px; text-align: center; cursor: pointer; margin: 12px 0; color: var(--text-secondary); }
+.logi-file { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; background: #e0f3e8; color: #18212f; border-radius: 10px; padding: 10px 14px; margin-bottom: 8px; }
+.logi-file > div { margin-right: auto; }
+.logi-files { list-style: none; margin: 8px 0; padding: 0; }
 .logi-files li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 0; }
-.logi-link { background: none; border: none; color: var(--accent); cursor: pointer; text-decoration: underline; font: inherit; text-align: left; }
+.logi-link { background: none; border: none; color: var(--accent); cursor: pointer; text-decoration: underline; font: inherit; text-align: left; padding: 0; }
 .logi-country-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
-.logi-month { width: auto; }
-#logi-amounts { width: 100%; margin-bottom: 8px; }
-.logi-table .badge { white-space: nowrap; }
-.logi-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 1rem; border-bottom: 1px solid var(--border-color); }
+.logi-tags { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 8px; }
+.logi-tags .logi-pill { padding: 6px 12px; font-size: 13px; }
+.logi-tags .logi-pill button { border: none; background: none; color: inherit; cursor: pointer; margin-left: 4px; font: inherit; }
+.logi-page select.logi-tags-add { height: 32px; }
+.logi-field { margin-bottom: 16px; }
+.logi-field > label, .logi-field > .logi-label { display: block; font-weight: 700; margin-bottom: 6px; font-size: 13px; }
+.logi-field .logi-input { width: 100%; margin-bottom: 6px; }
+.logi-segment { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--accent); border-radius: 8px; overflow: hidden; }
+.logi-segment button { border: none; border-right: 1px solid var(--accent); background: var(--bg-secondary); color: var(--accent); padding: 10px 14px; font: inherit; cursor: pointer; }
+.logi-segment button:last-child { border-right: none; }
+.logi-segment button.active { background: var(--accent); color: #fff; font-weight: 700; }
+.logi-filter { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 16px; }
+.logi-filter label, .logi-filter .logi-label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-secondary); }
+.logi-filter .logi-push { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+.logi-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 20px; border-bottom: 1px solid var(--border-color); }
 .logi-tabs a { padding: 8px 14px; color: var(--text-secondary); text-decoration: none; border-bottom: 3px solid transparent; }
 .logi-tabs a.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 700; }
-.logi-split { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 1rem; align-items: start; }
-@media (max-width: 900px) { .logi-split { grid-template-columns: 1fr; } }
-.logi-item { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; width: 100%; text-align: left; padding: 10px; margin-bottom: 6px; border: 1px solid var(--border-color); border-radius: 8px; background: transparent; color: var(--text-primary); cursor: pointer; }
+.logi-steps { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 20px; }
+.logi-steps .step { background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 10px; padding: 8px 14px; font-size: 13px; }
+.logi-item { display: grid; grid-template-columns: 1fr auto; gap: 4px 8px; width: 100%; text-align: left; padding: 12px; margin-bottom: 8px; border: 1px solid var(--border-color); border-radius: 10px; background: var(--bg-secondary); color: var(--text-primary); font: inherit; cursor: pointer; }
 .logi-item small { grid-column: 1 / -1; color: var(--text-secondary); }
-.logi-item.active { border-color: var(--accent); border-width: 2px; }
-.logi-chip { display: inline-block; margin: 2px 4px 2px 0; padding: 3px 8px; border: 1px solid var(--border-light); border-radius: 6px; white-space: nowrap; font-size: 12px; }
-.logi-chip.ok { color: var(--success); border-color: var(--success); }
-.logi-chip.wait { color: var(--warning); border-color: var(--warning); }
-.logi-chip.problem { color: var(--danger); border-color: var(--danger); }
-.logi-wide { width: 100%; margin-bottom: 6px; }
-.logi-preview { white-space: pre-wrap; border: 1px solid var(--border-color); border-radius: 6px; padding: 10px; }
+.logi-item.active { border: 2px solid var(--accent); background: #e7eefc; color: #18212f; }
+.logi-box { border: 1px solid var(--border-color); border-radius: 10px; padding: 12px 14px; margin-bottom: 12px; }
+.logi-chip { display: inline-block; margin: 2px 4px 2px 0; padding: 4px 9px; border: 1px solid; border-radius: 8px; white-space: nowrap; font-size: 12px; }
+.logi-chip.ok { color: #176a40; border-color: #176a40; background: #e0f3e8; }
+.logi-chip.wait { color: #8a5a00; border-color: #8a5a00; background: #fff3d6; }
+.logi-chip.air, .logi-chip.problem { color: #a3231b; border-color: #a3231b; background: #fde7e5; }
+.logi-preview { white-space: pre-wrap; border: 1px solid var(--border-color); border-radius: 8px; padding: 10px; }
 .logi-sub { display: block; color: var(--text-secondary); }
-.logi-deadline { font-size: 13px; font-weight: 400; color: var(--text-secondary); }
-.logi-compact { font-size: 12px; }
-.logi-table .btn { white-space: nowrap; }
+.logi-wide { width: 100%; margin-bottom: 6px; }
