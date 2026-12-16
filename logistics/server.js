@@ -386,12 +386,22 @@ export function createLogisticsRouter({ pool, authenticateToken }) {
     return { list, summary, rows: rows.rows };
   }
 
+  async function exportAmounts(month) {
+    const manual = (await pool.query('SELECT country, amount FROM logi_export_amounts WHERE month = $1', [month])).rows;
+    const sap = (await pool.query("SELECT data->>'국가명' AS country, SUM((data->>'수출금액')::numeric) AS amount FROM logi_sap WHERE month = $1 AND data->>'수출금액' IS NOT NULL GROUP BY 1", [month])).rows;
+    const fromSap = sap.filter(a => COUNTRY_NAMES.includes(a.country));
+    return {
+      amounts: Object.fromEntries([...manual, ...fromSap].map(a => [a.country, Number(a.amount)])),
+      sapCount: fromSap.length
+    };
+  }
+
   router.get('/admin/status/:month', can('status'), async (req, res) => {
     const month = checkMonth(req.params.month);
     await seedDefaultCountries(pool); // 새로 등록한 업체도 채운다
     const { list, summary } = await monthOverview(month);
-    const amounts = (await pool.query('SELECT country, amount FROM logi_export_amounts WHERE month = $1', [month])).rows;
-    res.json({ vendors: list, summary, exportAmounts: Object.fromEntries(amounts.map(a => [a.country, Number(a.amount)])) });
+    const { amounts, sapCount } = await exportAmounts(month);
+    res.json({ vendors: list, summary, exportAmounts: amounts, sapCount });
   });
 
   router.get('/admin/vendor/:id/:month', can('status'), async (req, res) => {
@@ -498,7 +508,7 @@ export function createLogisticsRouter({ pool, authenticateToken }) {
       return workbookFile(res, `취합_${month}.xlsx`, ['판매처', '판매처명', '국가코드', '국가명', '해상금액', 'Air 금액', '합계', '해상 BL건수', 'AIR BL건수'], rows);
     }
 
-    const amounts = Object.fromEntries((await pool.query('SELECT country, amount FROM logi_export_amounts WHERE month = $1', [month])).rows.map(a => [a.country, Number(a.amount)]));
+    const { amounts } = await exportAmounts(month);
     const rows = ALL_ROWS.filter(c => sums[c] || amounts[c] !== undefined).map(c => {
       const t = sums[c] || { sea_cost: 0, air_cost: 0, sea_bl: 0, air_bl: 0 };
       return [c, REGION_OF[c] || '기타', month, amounts[c] ?? null, t.sea_cost, t.air_cost, t.sea_cost + t.air_cost, t.sea_bl, t.air_bl];

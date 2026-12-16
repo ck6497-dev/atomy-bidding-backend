@@ -1,6 +1,6 @@
 // 담당자용 제출 현황 + 내보내기
 import '../styles/logistics.css';
-import { logiGet, logiSend, logiDownload, esc, won, monthLabel } from '../logiApi.js';
+import { logiGet, logiSend, logiUpload, logiDownload, esc, won, monthLabel } from '../logiApi.js';
 import { sendEmailApi } from '../store.js';
 import { showModal, closeModal } from '../components/Modal.js';
 import { showToast } from '../components/Toast.js';
@@ -79,7 +79,9 @@ export async function renderLogiStatusPage(container) {
       </div>` : ''}
       <div class="card logi-card">
         <h3>국가별 수출금액(원) <small>업체에는 보이지 않습니다</small></h3>
-        <p class="logi-note">엑셀에서 "국가명 / 금액" 두 열을 복사해 아래에 붙여넣고 저장하세요.</p>
+        <p class="logi-note">SAP에서 내려받은 물류비 파일을 그대로 올리면 수출금액이 채워집니다. 올린 자료는 자료 관리의 월별 SAP 물류비에도 저장됩니다.</p>
+        <label class="btn btn-sm btn-primary">SAP 파일 올리기<input type="file" id="logi-sap-file" accept=".xlsx,.csv" hidden></label>
+        <p class="logi-note">${data.sapCount ? `${monthLabel(month)}은 SAP 파일에서 ${data.sapCount}개 국가를 가져왔습니다. 가져온 국가는 아래에서 고쳐도 SAP 값이 쓰입니다.` : '파일이 없으면 "국가명 / 금액" 두 열을 아래에 붙여넣고 저장할 수도 있습니다.'}</p>
         <textarea id="logi-amounts" class="form-input" rows="6" aria-label="국가별 수출금액">${Object.entries(data.exportAmounts).map(([c, a]) => `${c}\t${won(a)}`).join('\n')}</textarea>
         <button class="btn btn-sm btn-primary" id="logi-save-amounts">수출금액 저장</button>
       </div>`;
@@ -155,6 +157,23 @@ export async function renderLogiStatusPage(container) {
     each('rewrite', id => sendMails([find(id)], `[애터미] ${monthLabel(month)} 물류비 재작성 요청`, `${monthLabel(month)} 물류비 입력 내용을 확인하고 다시 작성해 주세요.`));
     container.querySelector('#logi-remind').addEventListener('click', () =>
       sendMails(targets().filter(v => v.status !== 'submitted'), `[애터미] ${monthLabel(month)} 물류비 제출 요청`, `${monthLabel(month)} 물류비와 인보이스를 제출해 주세요.`));
+    container.querySelector('#logi-sap-file').addEventListener('change', async e => {
+      const file = e.target.files[0];
+      e.target.value = '';
+      if (!file) return;
+      const url = extra => `/data/sap/upload?name=${encodeURIComponent(file.name)}${extra}`;
+      await run(async () => {
+        const p = await logiUpload(url(''), file);
+        const months = p.months.map(monthLabel).join(', ');
+        const lines = [`파일의 달: ${months || '없음'}`, `새 행 ${p.added} · 바뀌는 행 ${p.changed} · 같은 행 ${p.same} · 오류 ${p.errorCount}`, ...p.errors.slice(0, 5)];
+        if (p.oldOverwrite) lines.push('주의: 오래된 달의 값을 덮어씁니다.');
+        if (!confirm(`${lines.join('\n')}\n\n반영할까요?`)) return;
+        await logiUpload(url(`&apply=1${p.oldOverwrite ? '&old=1' : ''}`), file);
+        if (p.months.length && !p.months.includes(month)) month = p.months.at(-1) <= meta.lastMonth ? p.months.at(-1) : month;
+        showToast('반영했습니다.', 'success');
+        await load();
+      });
+    });
     container.querySelector('#logi-save-amounts').addEventListener('click', async () => {
       const amounts = Object.fromEntries(meta.countries.map(c => [c, ''])); // 지운 줄은 삭제
       const bad = [];

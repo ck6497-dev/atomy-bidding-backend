@@ -140,6 +140,11 @@ export async function buildChecks(pool, month) {
   return { vendors, unassigned: [...unassigned] };
 }
 
+// SAP에서 내려받은 파일의 열 제목 (왼쪽) → 저장하는 이름 (띄어쓰기 없이)
+const HEADER_ALIAS = {
+  도착국가: '국가', 선적월: '월', Air포워딩비용: '항공운송비용', '해상B/L건수': '해상BL건수', 'AirB/L건수': 'AIRBL건수', '물류비비중(%)': '물류비비율'
+};
+
 // 업로드 파일 읽기 (xlsx 또는 CSV). 제목 줄을 찾아 열 이름으로 읽는다
 async function readTable(buffer, filename, required) {
   const sheets = [];
@@ -164,7 +169,7 @@ async function readTable(buffer, filename, required) {
     });
   }
   const records = [];
-  const norm = v => String(v ?? '').replace(/\s/g, '');
+  const norm = v => { const s = String(v ?? '').replace(/\s/g, ''); return HEADER_ALIAS[s] || s; };
   let found = false, missing = required;
   for (const rows of sheets) {
     const at = rows.findIndex(r => required.every(name => r.some(c => norm(c) === norm(name))));
@@ -178,7 +183,7 @@ async function readTable(buffer, filename, required) {
     rows.slice(at + 1).forEach((r, i) => {
       if (!r.some(c => c !== null && c !== undefined && c !== '')) return;
       const rec = { _line: at + i + 2 };
-      head.forEach((h, k) => { if (h) rec[h.replace(/\s/g, '')] = r[k] ?? ''; });
+      head.forEach((h, k) => { if (h) rec[norm(h)] = r[k] ?? ''; });
       if (!Object.values(rec).some(v => String(v).trim() === '합계')) records.push(rec);
     });
   }
@@ -205,9 +210,9 @@ function parseSap(records) {
     const month = toMonth(get('월'));
     const seller = String(get('판매처') ?? '').trim();
     const code = String(get('국가') ?? '').trim();
+    if (!seller && !code) continue; // 맨 아래 합계 줄
     const nums = Object.fromEntries(SAP_COLUMNS.slice(5).map(c => [c, toNumber(get(c))]));
-    const why = !month ? '월을 읽을 수 없습니다' : !seller && !code ? '판매처와 국가코드가 없습니다'
-      : Object.values(nums).some(Number.isNaN) ? '숫자가 아닌 값이 있습니다'
+    const why = !month ? '월을 읽을 수 없습니다' : Object.values(nums).some(Number.isNaN) ? '숫자가 아닌 값이 있습니다'
       : nums['포워딩 비용 합계'] !== null && Math.abs(nums['포워딩 비용 합계'] - (nums['해상포워딩 비용'] || 0) - (nums['항공운송 비용'] || 0)) > 1 ? '합계가 해상+항공과 다릅니다' : null;
     if (why) { errors.push(`${r._line}행: ${why}`); continue; }
     const key = ['98', '99'].includes(code) ? `c:${code}` : seller || `c:${code}`;
@@ -619,6 +624,7 @@ export function registerExtra(router, { pool, authenticateToken }) {
     const summary = { added: added.length, changed: changed.length, same: unique.length - added.length - changed.length, errors: errors.slice(0, 50), errorCount: errors.length };
     const cutoff = prevMonth(prevMonth(lastMonth()));
     summary.oldOverwrite = tab === 'sap' && changed.some(r => r.id[1] < cutoff);
+    if (tab === 'sap') summary.months = [...new Set(unique.map(r => r.id[1]))].sort();
     summary.sample = changed.slice(0, 20).map(r => ({ key: r.id.join(' / '), before: existing.get(r.id.join('|')), after: r.data }));
     if (req.query.apply !== '1') return res.json(summary);
     if (summary.oldOverwrite && req.query.old !== '1') fail(409, '오래된 달을 덮어씁니다. 확인 칸에 체크해 주세요.');
