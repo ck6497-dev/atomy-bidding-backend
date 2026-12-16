@@ -249,6 +249,9 @@
 }
 
 .modal {
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background-color: var(--bg-secondary);
   border-radius: 16px;
   padding: 24px;
