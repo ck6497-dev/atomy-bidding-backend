@@ -1,3 +1,4 @@
+import { renderLogiPage } from './pages/logi/index.js';
 import { getSession, isAdmin, isSuperAdmin, isForwarder, clearSession } from './store.js';
 import { registerRoute, navigate, initRouter } from './router.js';
 import { renderHeader, initTheme } from './components/Header.js';
@@ -42,6 +43,9 @@ document.addEventListener('DOMContentLoaded', () => {
   function withLayout(pageRenderer, requiredRole) {
     return async (container) => {
       const session = getSession();
+      // 내부 담당자는 월 물류비 화면만
+      if (session?.role === 'staff' && requiredRole !== 'logi') return navigate('#/logi-checks');
+      if (requiredRole === 'logi' && !isAdmin() && session?.role !== 'staff') return navigate(session ? '#/rate-entry' : '#/login');
       const hash = window.location.hash || '';
       const queryString = hash.includes('?') ? hash.split('?')[1] : '';
       const urlParams = new URLSearchParams(queryString);
@@ -95,7 +99,10 @@ document.addEventListener('DOMContentLoaded', () => {
   registerRoute('#/admins', withLayout(renderAdminsPage, 'super_admin'));
 
   registerRoute('#/logi-input', withLayout(renderLogiInputPage, 'logi-vendor'));
-  registerRoute('#/logi-status', withLayout(renderLogiStatusPage, 'admin'));
+  registerRoute('#/logi-status', withLayout(renderLogiPage('status', renderLogiStatusPage), 'logi'));
+  for (const name of ['confirm', 'checks', 'history', 'extra', 'data', 'vendors', 'team']) {
+    registerRoute(`#/logi-${name}`, withLayout(renderLogiPage(name), 'logi'));
+  }
 
   // Initial navigation
   const session = getSession();
@@ -108,6 +115,7 @@ document.addEventListener('DOMContentLoaded', () => {
   } else {
     if (!window.location.hash || window.location.hash === '' || window.location.hash === '#/' || window.location.hash === '#/login') {
       if (isAdmin()) navigate('#/dashboard');
+      else if (session.role === 'staff') navigate('#/logi-checks');
       else navigate('#/rate-entry');
     }
   }

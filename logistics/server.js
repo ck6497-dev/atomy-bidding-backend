@@ -3,6 +3,9 @@ import express from 'express';
 import ExcelJS from 'exceljs';
 import JSZip from 'jszip';
 import { COUNTRIES, COUNTRY_NAMES, REGION_OF, EXTRA_ROWS } from './master.js';
+import { defaultCountries } from './defaults.js';
+import { initExtraDB, registerExtra, buildChecks } from './extra.js';
+import { HttpError, fail, lastMonth, checkMonth, getAccess, isReference, hasWarehouseRow, BROKER_ROW, WAREHOUSE_ROW } from './common.js';
 
 const TOLERANCE = 100;              // 인보이스 총액과의 허용 차이(원) - 임시 값
 const MAX_AMOUNT = 1e13;
@@ -10,7 +13,17 @@ const MAX_FILE = 20 * 1024 * 1024;
 const FILE_TYPES = ['pdf', 'xlsx', 'xls', 'jpg', 'jpeg', 'png'];
 const FIELDS = ['sea_cost', 'air_cost', 'sea_bl', 'air_bl'];
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-const isReference = name => String(name).includes('과경'); // 판토스 과경: 참고 항목, 합계 제외
+const ALL_ROWS = [...COUNTRY_NAMES, BROKER_ROW, WAREHOUSE_ROW];
+const order = (a, b) => ALL_ROWS.indexOf(a) - ALL_ROWS.indexOf(b);
+
+// 업체 유형에 따른 입력 행: 관세사는 한 줄, 판토스는 수출창고 줄 추가, 중지·기타 거래처는 대상 아님
+function rowsFor(vendor, assigned, info) {
+  if (info && (!info.active || info.type === 'other')) return [];
+  if (info?.type === 'broker') return [BROKER_ROW];
+  const list = [...assigned].sort(order);
+  if (list.length && hasWarehouseRow(vendor.name)) list.push(WAREHOUSE_ROW);
+  return list;
+}
 
 export async function initLogisticsDB(pool) {
   await pool.query(`
@@ -62,24 +75,31 @@ export async function initLogisticsDB(pool) {
       at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
   `);
+  await initExtraDB(pool);
+  await seedDefaultCountries(pool);
   console.log('✅ 월 물류비 테이블 준비 완료');
 }
 
-class HttpError extends Error {
-  constructor(status, message) { super(message); this.status = status; }
-}
-const fail = (status, message) => { throw new HttpError(status, message); };
+// 업체마다 한 번만 기본 국가를 채운다. 사람이 지정하거나 비운 업체는 다시 건드리지 않는다.
+const markCountries = (db, forwarderId, by) => db.query(
+  "INSERT INTO logi_history (month, forwarder_id, action, by_email) VALUES ('0000-00', $1, 'countries_set', $2)", [forwarderId, by]);
 
-// 지난 달 (한국 시간 기준)
-function lastMonth() {
-  const now = new Date(Date.now() + 9 * 3600 * 1000);
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1)).toISOString().slice(0, 7);
+async function seedDefaultCountries(db) {
+  const vendors = (await db.query(`
+    SELECT f.id, f.name FROM forwarders f
+    WHERE NOT EXISTS (SELECT 1 FROM logi_vendor_countries c WHERE c.forwarder_id = f.id)
+      AND NOT EXISTS (SELECT 1 FROM logi_history h WHERE h.forwarder_id = f.id AND h.action = 'countries_set')
+  `)).rows;
+  for (const v of vendors) {
+    const countries = defaultCountries(v.name);
+    if (!countries.length) continue;
+    for (const c of countries) {
+      await db.query('INSERT INTO logi_vendor_countries (forwarder_id, country) VALUES ($1, $2) ON CONFLICT DO NOTHING', [v.id, c]);
+    }
+    await markCountries(db, v.id, 'auto');
+  }
 }
-function checkMonth(month) {
-  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month || '')) fail(400, '월 형식이 올바르지 않습니다.');
-  if (month > lastMonth()) fail(400, '지난 달까지만 선택할 수 있습니다.');
-  return month;
-}
+
 
 // 빈칸은 null, 그 외에는 0 이상의 정수만
 function toInt(value, label) {
@@ -114,9 +134,15 @@ async function workbookFile(res, filename, header, rows) {
   sendFile(res, filename, XLSX, await wb.xlsx.writeBuffer());
 }
 
-export function createLogisticsRouter({ pool, authenticateToken, requireAdmin, requireSuperAdmin, findForwarderIdByEmail }) {
+export function createLogisticsRouter({ pool, authenticateToken, findForwarderIdByEmail }) {
   const router = express.Router();
   router.use(authenticateToken);
+
+  const can = (menu, mode = 'v') => async (req, res, next) => {
+    const access = await getAccess(pool, req.user);
+    if (!access.perms[menu]?.includes(mode)) return res.status(403).json({ error: '이 메뉴의 권한이 없습니다.' });
+    next();
+  };
 
   // 업체 계정은 로그인 정보로만 업체를 정한다 (요청값은 믿지 않음)
   async function vendorOnly(req, res, next) {
@@ -128,8 +154,10 @@ export function createLogisticsRouter({ pool, authenticateToken, requireAdmin, r
 
   async function loadSubmission(db, forwarderId, month) {
     const s = (await db.query('SELECT * FROM logi_submissions WHERE forwarder_id = $1 AND month = $2', [forwarderId, month])).rows[0];
-    const countries = (await db.query('SELECT country FROM logi_vendor_countries WHERE forwarder_id = $1', [forwarderId])).rows
-      .map(r => r.country).sort((a, b) => COUNTRY_NAMES.indexOf(a) - COUNTRY_NAMES.indexOf(b));
+    const vendor = (await db.query('SELECT name FROM forwarders WHERE id = $1', [forwarderId])).rows[0] || { name: '' };
+    const info = (await db.query('SELECT * FROM logi_vendor_info WHERE forwarder_id = $1', [forwarderId])).rows[0];
+    const assigned = (await db.query('SELECT country FROM logi_vendor_countries WHERE forwarder_id = $1', [forwarderId])).rows.map(r => r.country);
+    const countries = rowsFor(vendor, assigned, info);
     let rows = [], files = [];
     if (s) {
       rows = (await db.query('SELECT * FROM logi_rows WHERE submission_id = $1 ORDER BY position', [s.id])).rows;
@@ -170,11 +198,11 @@ export function createLogisticsRouter({ pool, authenticateToken, requireAdmin, r
   }
 
   function parseRows(input) {
-    if (!Array.isArray(input) || input.length > COUNTRY_NAMES.length) fail(400, '입력 형식이 올바르지 않습니다.');
+    if (!Array.isArray(input) || input.length > ALL_ROWS.length) fail(400, '입력 형식이 올바르지 않습니다.');
     const seen = new Set();
     return input.map(r => {
       const country = String(r?.country || '');
-      if (!COUNTRY_NAMES.includes(country)) fail(400, `국가 목록에 없는 국가입니다: ${country}`);
+      if (!ALL_ROWS.includes(country)) fail(400, `국가 목록에 없는 국가입니다: ${country}`);
       if (seen.has(country)) fail(400, `같은 국가가 두 번 입력되었습니다: ${country}`);
       seen.add(country);
       return { country, ...Object.fromEntries(FIELDS.map(f => [f, toInt(r[f], country)])) };
@@ -223,6 +251,8 @@ export function createLogisticsRouter({ pool, authenticateToken, requireAdmin, r
       if (verdict(sum, invoice).code !== 'ok') fail(400, `입력 합계와 인보이스 총액이 ${(invoice - sum).toLocaleString('ko-KR')}원 다릅니다.`);
       await saveRows(db, s.id, rows, invoice);
       await db.query("UPDATE logi_submissions SET status = 'submitted', submitted_at = NOW(), unlock_requested = FALSE WHERE id = $1", [s.id]);
+      // 다시 제출하면 내부 확인은 처음부터
+      await db.query('DELETE FROM logi_checks WHERE forwarder_id = $1 AND month = $2', [req.vendor.id, month]);
       await log(db, month, req.vendor.id, 'submit', req.user.email);
     });
     res.json({ message: '제출했습니다.' });
@@ -265,8 +295,15 @@ export function createLogisticsRouter({ pool, authenticateToken, requireAdmin, r
     if (file && req.user.role === 'forwarder') {
       const mine = await findForwarderIdByEmail(pool, req.user.email);
       if (mine?.id !== file.forwarder_id) fail(404, '파일을 찾을 수 없습니다.');
-    } else if (file && !['admin', 'super_admin'].includes(req.user.role)) {
-      fail(404, '파일을 찾을 수 없습니다.');
+    } else if (file) {
+      const access = await getAccess(pool, req.user);
+      let allowed = !!access.perms.status;
+      if (!allowed && access.member && access.perms.checks) {
+        const month = (await pool.query('SELECT s.month FROM logi_files f JOIN logi_submissions s ON s.id = f.submission_id WHERE f.id = $1', [Number(req.params.id)])).rows[0].month;
+        const v = (await buildChecks(pool, month)).vendors.find(x => x.id === file.forwarder_id);
+        allowed = !!v?.items.some(i => i.memberId === access.member.id);
+      }
+      if (!allowed) fail(404, '파일을 찾을 수 없습니다.');
     }
     if (!file) fail(404, '파일을 찾을 수 없습니다.');
     sendFile(res, file.filename, 'application/octet-stream', file.content);
@@ -292,7 +329,7 @@ export function createLogisticsRouter({ pool, authenticateToken, requireAdmin, r
       const country = String(cell(1) ?? '').trim();
       if (!country || country === '합계') return;
       try {
-        if (!COUNTRY_NAMES.includes(country)) fail(400, `${country}: 국가 목록에 없습니다.`);
+        if (!ALL_ROWS.includes(country)) fail(400, `${country}: 국가 목록에 없습니다.`);
         if (seen.has(country)) fail(400, `${country}: 같은 국가가 두 번 있습니다.`);
         const item = { country, ...Object.fromEntries(FIELDS.map((f, k) => [f, toInt(cell(k + 2), country)])) };
         seen.add(country);
@@ -306,16 +343,16 @@ export function createLogisticsRouter({ pool, authenticateToken, requireAdmin, r
 
   // ── 담당자 ────────────────────────────────────────────
   async function monthOverview(month) {
-    const [vendors, assigned, subs, rows, files] = await Promise.all([
+    const [vendors, assigned, subs, rows, files, infos] = await Promise.all([
       pool.query('SELECT id, name, email FROM forwarders ORDER BY name'),
       pool.query('SELECT * FROM logi_vendor_countries'),
       pool.query('SELECT * FROM logi_submissions WHERE month = $1', [month]),
       pool.query('SELECT r.*, s.forwarder_id, s.status FROM logi_rows r JOIN logi_submissions s ON s.id = r.submission_id WHERE s.month = $1', [month]),
-      pool.query('SELECT f.submission_id, COUNT(*)::int AS n FROM logi_files f JOIN logi_submissions s ON s.id = f.submission_id WHERE s.month = $1 GROUP BY f.submission_id', [month])
+      pool.query('SELECT f.submission_id, COUNT(*)::int AS n FROM logi_files f JOIN logi_submissions s ON s.id = f.submission_id WHERE s.month = $1 GROUP BY f.submission_id', [month]),
+      pool.query('SELECT * FROM logi_vendor_info')
     ]);
     const list = vendors.rows.map(v => {
-      const countries = assigned.rows.filter(a => a.forwarder_id === v.id).map(a => a.country)
-        .sort((a, b) => COUNTRY_NAMES.indexOf(a) - COUNTRY_NAMES.indexOf(b));
+      const countries = rowsFor(v, assigned.rows.filter(a => a.forwarder_id === v.id).map(a => a.country), infos.rows.find(i => i.forwarder_id === v.id));
       const s = subs.rows.find(x => x.forwarder_id === v.id);
       const mine = rows.rows.filter(r => r.forwarder_id === v.id);
       const sum = mine.reduce((t, r) => t + Number(r.sea_cost || 0) + Number(r.air_cost || 0), 0);
@@ -340,18 +377,19 @@ export function createLogisticsRouter({ pool, authenticateToken, requireAdmin, r
     return { list, summary, rows: rows.rows };
   }
 
-  router.get('/admin/status/:month', requireAdmin, async (req, res) => {
+  router.get('/admin/status/:month', can('status'), async (req, res) => {
     const month = checkMonth(req.params.month);
+    await seedDefaultCountries(pool); // 새로 등록한 업체도 채운다
     const { list, summary } = await monthOverview(month);
     const amounts = (await pool.query('SELECT country, amount FROM logi_export_amounts WHERE month = $1', [month])).rows;
     res.json({ vendors: list, summary, exportAmounts: Object.fromEntries(amounts.map(a => [a.country, Number(a.amount)])) });
   });
 
-  router.get('/admin/vendor/:id/:month', requireAdmin, async (req, res) => {
+  router.get('/admin/vendor/:id/:month', can('status'), async (req, res) => {
     res.json(await loadSubmission(pool, req.params.id, checkMonth(req.params.month)));
   });
 
-  router.post('/admin/unlock/:id/:month', requireAdmin, async (req, res) => {
+  router.post('/admin/unlock/:id/:month', can('status', 'e'), async (req, res) => {
     const month = checkMonth(req.params.month);
     const r = await pool.query("UPDATE logi_submissions SET status = 'draft', unlock_requested = FALSE WHERE forwarder_id = $1 AND month = $2 AND status = 'submitted'", [req.params.id, month]);
     if (!r.rowCount) fail(409, '제출된 건이 없습니다.');
@@ -359,7 +397,7 @@ export function createLogisticsRouter({ pool, authenticateToken, requireAdmin, r
     res.json({ message: '잠금을 해제했습니다.' });
   });
 
-  router.put('/admin/countries/:id', requireSuperAdmin, async (req, res) => {
+  router.put('/admin/countries/:id', can('vendors', 'e'), async (req, res) => {
     const countries = [...new Set(req.body.countries || [])];
     if (countries.some(c => !COUNTRY_NAMES.includes(c))) fail(400, '국가 목록에 없는 국가가 있습니다.');
     const client = await pool.connect();
@@ -367,6 +405,7 @@ export function createLogisticsRouter({ pool, authenticateToken, requireAdmin, r
       await client.query('BEGIN');
       await client.query('DELETE FROM logi_vendor_countries WHERE forwarder_id = $1', [req.params.id]);
       for (const c of countries) await client.query('INSERT INTO logi_vendor_countries (forwarder_id, country) VALUES ($1, $2)', [req.params.id, c]);
+      await markCountries(client, req.params.id, req.user.email);
       await client.query('COMMIT');
     } catch (e) {
       await client.query('ROLLBACK');
@@ -377,7 +416,7 @@ export function createLogisticsRouter({ pool, authenticateToken, requireAdmin, r
     res.json({ message: '담당 국가를 저장했습니다.' });
   });
 
-  router.put('/admin/export-amounts/:month', requireAdmin, async (req, res) => {
+  router.put('/admin/export-amounts/:month', can('status', 'e'), async (req, res) => {
     const month = checkMonth(req.params.month);
     const entries = Object.entries(req.body.amounts || {}).filter(([c]) => COUNTRY_NAMES.includes(c))
       .map(([c, v]) => [c, toInt(v, c)]);
@@ -400,7 +439,7 @@ export function createLogisticsRouter({ pool, authenticateToken, requireAdmin, r
     return sums;
   }
 
-  router.get('/admin/export/:month/:type', requireAdmin, async (req, res) => {
+  router.get('/admin/export/:month/:type', can('status'), async (req, res) => {
     const month = checkMonth(req.params.month);
     const { type } = req.params;
     if (!['report', 'summary', 'erp', 'zip'].includes(type)) fail(404, '없는 형식입니다.');
@@ -451,12 +490,18 @@ export function createLogisticsRouter({ pool, authenticateToken, requireAdmin, r
     }
 
     const amounts = Object.fromEntries((await pool.query('SELECT country, amount FROM logi_export_amounts WHERE month = $1', [month])).rows.map(a => [a.country, Number(a.amount)]));
-    const rows = COUNTRY_NAMES.filter(c => sums[c] || amounts[c] !== undefined).map(c => {
+    const rows = ALL_ROWS.filter(c => sums[c] || amounts[c] !== undefined).map(c => {
       const t = sums[c] || { sea_cost: 0, air_cost: 0, sea_bl: 0, air_bl: 0 };
-      return [c, REGION_OF[c], month, amounts[c] ?? null, t.sea_cost, t.air_cost, t.sea_cost + t.air_cost, t.sea_bl, t.air_bl];
+      return [c, REGION_OF[c] || '기타', month, amounts[c] ?? null, t.sea_cost, t.air_cost, t.sea_cost + t.air_cost, t.sea_bl, t.air_bl];
     });
+    // 물류비율에 포함하는 기타 비용
+    const extras = (await pool.query(
+      'SELECT i.name, c.amount::float8 AS amount FROM logi_item_costs c JOIN logi_items i ON i.id = c.item_id WHERE c.month = $1 AND i.include_ratio AND c.amount IS NOT NULL', [month])).rows;
+    extras.forEach(e => rows.push([e.name, '기타', month, null, e.amount, 0, e.amount, 0, 0]));
     return workbookFile(res, `물류비_보고서_${month}.xlsx`, ['country', 'region', 'month', 'export', 'sea_cost', 'air_cost', 'cost', 'sea_bl', 'air_bl'], rows);
   });
+
+  registerExtra(router, { pool, authenticateToken });
 
   router.use((err, req, res, next) => {
     if (err.type === 'entity.too.large') return res.status(413).json({ error: '파일은 20MB 이하만 올릴 수 있습니다.' });

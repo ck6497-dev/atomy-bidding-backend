@@ -1,0 +1,618 @@
+// 월 물류비 2단계 이후: 내부 확인, 세금계산서 메일, 팀원, 업체 정보, 기타 비용, 과거 내역, 자료 관리
+import express from 'express';
+import ExcelJS from 'exceljs';
+import crypto from 'crypto';
+import bcrypt from 'bcrypt';
+import { COUNTRIES, COUNTRY_NAMES, REGION_OF, EXTRA_ROWS } from './master.js';
+import {
+  fail, checkMonth, isMonth, prevMonth, lastMonth, isReference, getAccess,
+  MENUS, DEFAULT_PERMS, BROKER_ROW, WAREHOUSE_ROW
+} from './common.js';
+
+const ASSIGNABLE = [...COUNTRY_NAMES, BROKER_ROW, WAREHOUSE_ROW];
+const EMAIL = /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/;
+const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+const MAIL_DEFAULT = {
+  subject: '({업체명}) 세금계산서 발행 요청드립니다.',
+  body: '{업체명} 담당자님, 안녕하세요.\n\n{월} 물류비 확인이 끝났습니다.\n아래 금액으로 세금계산서 발행을 부탁드립니다.\n\n해상: {해상금액}원\n항공: {항공금액}원\n\n감사합니다.'
+};
+const SAP_COLUMNS = ['판매처', '판매처명', '국가', '국가명', '월', '수출금액', '해상포워딩 비용', '항공운송 비용', '포워딩 비용 합계', '해상BL 건수', 'AIR BL 건수', '물류비 비율'];
+
+export async function initExtraDB(pool) {
+  await pool.query(`
+    ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
+    ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('super_admin', 'admin', 'forwarder', 'staff'));
+    CREATE TABLE IF NOT EXISTS logi_members (
+      id SERIAL PRIMARY KEY, name VARCHAR(100) NOT NULL, email VARCHAR(200),
+      role VARCHAR(20) NOT NULL DEFAULT 'internal', perms JSONB, active BOOLEAN NOT NULL DEFAULT TRUE
+    );
+    CREATE TABLE IF NOT EXISTS logi_member_countries (
+      member_id INT NOT NULL REFERENCES logi_members(id) ON DELETE CASCADE,
+      country VARCHAR(50) NOT NULL, from_month CHAR(7) NOT NULL DEFAULT '0000-00', to_month CHAR(7),
+      PRIMARY KEY (member_id, country, from_month)
+    );
+    CREATE TABLE IF NOT EXISTS logi_checks (
+      month CHAR(7) NOT NULL, forwarder_id VARCHAR(50) NOT NULL, member_id INT NOT NULL, kind VARCHAR(3) NOT NULL,
+      state VARCHAR(10) NOT NULL, memo TEXT, at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (month, forwarder_id, member_id, kind)
+    );
+    CREATE TABLE IF NOT EXISTS logi_air_reasons (
+      month CHAR(7) NOT NULL, forwarder_id VARCHAR(50) NOT NULL, country VARCHAR(50) NOT NULL, reason TEXT NOT NULL,
+      PRIMARY KEY (month, forwarder_id, country)
+    );
+    CREATE TABLE IF NOT EXISTS logi_mail_log (
+      id SERIAL PRIMARY KEY, month CHAR(7) NOT NULL, forwarder_id VARCHAR(50) NOT NULL,
+      receivers TEXT NOT NULL, by_email VARCHAR(200) NOT NULL, at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS logi_tax_done (
+      month CHAR(7) NOT NULL, forwarder_id VARCHAR(50) NOT NULL, kind VARCHAR(3) NOT NULL,
+      PRIMARY KEY (month, forwarder_id, kind)
+    );
+    CREATE TABLE IF NOT EXISTS logi_vendor_info (
+      forwarder_id VARCHAR(50) PRIMARY KEY, type VARCHAR(10) NOT NULL DEFAULT 'forwarder',
+      tax_emails JSONB NOT NULL DEFAULT '[]', memo TEXT, active BOOLEAN NOT NULL DEFAULT TRUE
+    );
+    CREATE TABLE IF NOT EXISTS logi_settings (key VARCHAR(30) PRIMARY KEY, value JSONB NOT NULL);
+    CREATE TABLE IF NOT EXISTS logi_items (
+      id SERIAL PRIMARY KEY, name VARCHAR(100) NOT NULL UNIQUE, vendor VARCHAR(100) NOT NULL DEFAULT '',
+      include_ratio BOOLEAN NOT NULL DEFAULT FALSE, active BOOLEAN NOT NULL DEFAULT TRUE
+    );
+    CREATE TABLE IF NOT EXISTS logi_item_costs (
+      month CHAR(7) NOT NULL, item_id INT NOT NULL REFERENCES logi_items(id) ON DELETE CASCADE,
+      amount BIGINT, filename VARCHAR(255), content BYTEA, PRIMARY KEY (month, item_id)
+    );
+    CREATE TABLE IF NOT EXISTS logi_sap (
+      key VARCHAR(30) NOT NULL, month CHAR(7) NOT NULL, data JSONB NOT NULL, PRIMARY KEY (key, month)
+    );
+    CREATE TABLE IF NOT EXISTS logi_packing (code VARCHAR(100) PRIMARY KEY, data JSONB NOT NULL);
+    CREATE TABLE IF NOT EXISTS logi_uploads (
+      id SERIAL PRIMARY KEY, tab VARCHAR(10) NOT NULL, filename VARCHAR(255), by_email VARCHAR(200) NOT NULL,
+      added INT, changed INT, same INT, previous JSONB, at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    INSERT INTO logi_items (name, vendor) VALUES
+      ('수출용 팔레트', '콜마비앤에이치'), ('DHL 특송비용', 'DHL'), ('구매확인서 발급 수수료', '은행'), ('수출용 라벨', '리더스전산')
+      ON CONFLICT (name) DO NOTHING;
+  `);
+}
+
+// 제출된 내용과 담당자-국가 표로 확인 항목을 만든다
+export async function buildChecks(pool, month) {
+  const q = (text, params = [month]) => pool.query(text, params).then(r => r.rows);
+  const [subs, rows, members, checks, reasons, mails, taxes, info, files] = await Promise.all([
+    q(`SELECT s.*, f.name FROM logi_submissions s JOIN forwarders f ON f.id = s.forwarder_id WHERE s.month = $1 ORDER BY f.name`),
+    q('SELECT r.* FROM logi_rows r JOIN logi_submissions s ON s.id = r.submission_id WHERE s.month = $1 ORDER BY r.position'),
+    q(`SELECT m.id, m.name, m.email, c.country FROM logi_members m JOIN logi_member_countries c ON c.member_id = m.id
+       WHERE m.active AND c.from_month <= $1 AND (c.to_month IS NULL OR c.to_month >= $1) ORDER BY m.id`),
+    q('SELECT * FROM logi_checks WHERE month = $1'),
+    q('SELECT * FROM logi_air_reasons WHERE month = $1'),
+    q('SELECT * FROM logi_mail_log WHERE month = $1 ORDER BY at'),
+    q('SELECT * FROM logi_tax_done WHERE month = $1'),
+    q('SELECT * FROM logi_vendor_info', []),
+    q('SELECT f.id, f.filename, f.submission_id FROM logi_files f JOIN logi_submissions s ON s.id = f.submission_id WHERE s.month = $1')
+  ]);
+  const unassigned = new Set();
+  const vendors = subs.map(s => {
+    const mine = rows.filter(r => r.submission_id === s.id).map(r => ({
+      country: r.country, sea_cost: Number(r.sea_cost || 0), air_cost: Number(r.air_cost || 0),
+      sea_bl: Number(r.sea_bl || 0), air_bl: Number(r.air_bl || 0)
+    }));
+    const vi = info.find(i => i.forwarder_id === s.forwarder_id);
+    const submitted = s.status === 'submitted';
+    const items = [];
+    if (submitted) {
+      for (const r of mine) {
+        for (const [kind, on] of [['sea', r.sea_cost > 0], ['air', r.air_cost > 0 || r.air_bl > 0]]) {
+          if (!on) continue;
+          const owners = members.filter(m => m.country === r.country);
+          if (!owners.length) unassigned.add(r.country);
+          for (const m of owners) {
+            let item = items.find(i => i.memberId === m.id && i.kind === kind);
+            if (!item) {
+              const c = checks.find(x => x.forwarder_id === s.forwarder_id && x.member_id === m.id && x.kind === kind);
+              items.push(item = { memberId: m.id, member: m.name, kind, countries: [], state: c?.state || 'wait', memo: c?.memo || '', at: c?.at || null });
+            }
+            item.countries.push(r);
+          }
+        }
+      }
+    }
+    const air = mine.filter(r => submitted && (r.air_cost > 0 || r.air_bl > 0)).map(r => ({
+      country: r.country, amount: r.air_cost,
+      reason: reasons.find(x => x.forwarder_id === s.forwarder_id && x.country === r.country)?.reason || ''
+    }));
+    const pending = items.filter(i => i.state !== 'ok').length;
+    const unowned = mine.some(r => (r.sea_cost > 0 || r.air_cost > 0 || r.air_bl > 0) && !members.some(m => m.country === r.country));
+    return {
+      id: s.forwarder_id, name: s.name, type: vi?.type || 'forwarder', submitted, submittedAt: s.submitted_at,
+      invoice: s.invoice_total === null ? null : Number(s.invoice_total),
+      seaTotal: mine.reduce((t, r) => t + r.sea_cost, 0), airTotal: mine.reduce((t, r) => t + r.air_cost, 0),
+      items, air, pending,
+      done: submitted && !unowned && !pending && air.every(a => a.reason),
+      taxEmails: vi?.tax_emails || [],
+      mails: mails.filter(m => m.forwarder_id === s.forwarder_id),
+      tax: taxes.filter(t => t.forwarder_id === s.forwarder_id).map(t => t.kind),
+      files: files.filter(f => f.submission_id === s.id).map(f => ({ id: f.id, filename: f.filename }))
+    };
+  });
+  return { vendors, unassigned: [...unassigned] };
+}
+
+// 업로드 파일 읽기 (xlsx 또는 CSV). 제목 줄을 찾아 열 이름으로 읽는다
+async function readTable(buffer, filename, required) {
+  const sheets = [];
+  if (/\.csv$/i.test(filename)) {
+    const text = buffer.toString('utf8').replace(/^﻿/, '');
+    sheets.push(text.split(/\r?\n/).map(line => (line.match(/("([^"]|"")*"|[^,]*)(,|$)/g) || [])
+      .map(c => c.replace(/,$/, '').replace(/^"|"$/g, '').replace(/""/g, '"'))));
+  } else {
+    const wb = new ExcelJS.Workbook();
+    try { await wb.xlsx.load(buffer); } catch { fail(400, '엑셀(xlsx) 또는 CSV 파일을 읽을 수 없습니다.'); }
+    wb.worksheets.forEach(ws => {
+      const out = [];
+      ws.eachRow(row => {
+        const cells = [];
+        row.eachCell({ includeEmpty: true }, (cell, n) => {
+          const v = cell.value;
+          cells[n - 1] = v && typeof v === 'object' && !(v instanceof Date) ? (v.result ?? v.text ?? v.richText?.map(t => t.text).join('') ?? '') : v;
+        });
+        out.push(cells);
+      });
+      sheets.push(out);
+    });
+  }
+  const records = [];
+  const norm = v => String(v ?? '').replace(/\s/g, '');
+  let found = false, missing = required;
+  for (const rows of sheets) {
+    const at = rows.findIndex(r => required.every(name => r.some(c => norm(c) === norm(name))));
+    if (at < 0) {
+      const best = rows.map(r => required.filter(name => !r.some(c => norm(c) === norm(name)))).sort((a, b) => a.length - b.length)[0];
+      if (best && best.length < missing.length) missing = best;
+      continue;
+    }
+    found = true;
+    const head = rows[at].map(c => String(c ?? '').trim());
+    rows.slice(at + 1).forEach((r, i) => {
+      if (!r.some(c => c !== null && c !== undefined && c !== '')) return;
+      const rec = { _line: at + i + 2 };
+      head.forEach((h, k) => { if (h) rec[h.replace(/\s/g, '')] = r[k] ?? ''; });
+      if (!Object.values(rec).some(v => String(v).trim() === '합계')) records.push(rec);
+    });
+  }
+  if (!found) fail(400, `필요한 열이 없습니다: ${missing.join(', ')}`);
+  return records;
+}
+
+function toNumber(v) {
+  if (v === '' || v === null || v === undefined) return null;
+  const n = Number(String(v).replace(/[,%원\s]/g, ''));
+  return Number.isFinite(n) ? n : NaN;
+}
+function toMonth(v) {
+  if (v instanceof Date) return v.toISOString().slice(0, 7);
+  const m = /^(\d{4})\D?(\d{1,2})/.exec(String(v).trim());
+  const out = m ? `${m[1]}-${m[2].padStart(2, '0')}` : '';
+  return isMonth(out) ? out : null;
+}
+
+function parseSap(records) {
+  const out = [], errors = [];
+  for (const r of records) {
+    const get = name => r[name.replace(/\s/g, '')];
+    const month = toMonth(get('월'));
+    const seller = String(get('판매처') ?? '').trim();
+    const code = String(get('국가') ?? '').trim();
+    const nums = Object.fromEntries(SAP_COLUMNS.slice(5).map(c => [c, toNumber(get(c))]));
+    const why = !month ? '월을 읽을 수 없습니다' : !seller && !code ? '판매처와 국가코드가 없습니다'
+      : Object.values(nums).some(Number.isNaN) ? '숫자가 아닌 값이 있습니다'
+      : nums['포워딩 비용 합계'] !== null && Math.abs(nums['포워딩 비용 합계'] - (nums['해상포워딩 비용'] || 0) - (nums['항공운송 비용'] || 0)) > 1 ? '합계가 해상+항공과 다릅니다' : null;
+    if (why) { errors.push(`${r._line}행: ${why}`); continue; }
+    const key = ['98', '99'].includes(code) ? `c:${code}` : seller || `c:${code}`;
+    out.push({ key, month, data: { 판매처: seller, 판매처명: String(get('판매처명') ?? ''), 국가: code, 국가명: String(get('국가명') ?? ''), 월: month, ...nums } });
+  }
+  return { out, errors };
+}
+
+export function registerExtra(router, { pool, authenticateToken }) {
+  const need = (menu, mode = 'v') => async (req, res, next) => {
+    req.access = await getAccess(pool, req.user);
+    if (!req.access.perms[menu]?.includes(mode)) return res.status(403).json({ error: '이 메뉴의 권한이 없습니다.' });
+    next();
+  };
+  const rawBody = express.raw({ type: 'application/octet-stream', limit: 50 * 1024 * 1024 });
+  const q = (text, params) => pool.query(text, params).then(r => r.rows);
+  const sendXlsx = async (res, filename, sheets) => {
+    const wb = new ExcelJS.Workbook();
+    for (const s of sheets) {
+      const ws = wb.addWorksheet(s.name);
+      ws.addRow(s.header);
+      s.rows.forEach(r => ws.addRow(r));
+      ws.getRow(1).font = { bold: true };
+      ws.columns.forEach(c => { c.width = 18; });
+    }
+    res.setHeader('Content-Type', XLSX);
+    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`);
+    res.send(Buffer.from(await wb.xlsx.writeBuffer()));
+  };
+  const setting = async (key, fallback) => (await q('SELECT value FROM logi_settings WHERE key = $1', [key]))[0]?.value ?? fallback;
+
+  router.get('/me', async (req, res) => {
+    const a = await getAccess(pool, req.user);
+    res.json({ perms: a.perms, superAdmin: a.superAdmin, name: a.member?.name || null, menus: MENUS, assignable: ASSIGNABLE });
+  });
+
+  // ── 내 확인 목록 ──────────────────────────────
+  router.get('/checks/:month', need('checks'), async (req, res) => {
+    const month = checkMonth(req.params.month);
+    const me = req.access.member;
+    if (!me) return res.json({ items: [], countries: [], registered: false });
+    const data = await buildChecks(pool, month);
+    const countries = (await q('SELECT country FROM logi_member_countries WHERE member_id = $1 AND from_month <= $2 AND (to_month IS NULL OR to_month >= $2)', [me.id, month])).map(r => r.country);
+    const items = data.vendors.flatMap(v => v.items.filter(i => i.memberId === me.id).map(i => ({
+      forwarderId: v.id, vendor: v.name, kind: i.kind, countries: i.countries, state: i.state, memo: i.memo, at: i.at,
+      submittedAt: v.submittedAt, total: v.seaTotal + v.airTotal, invoice: v.invoice, files: v.files,
+      reasons: i.kind === 'air' ? v.air.filter(a => i.countries.some(c => c.country === a.country)) : []
+    })));
+    res.json({ items, countries, registered: true });
+  });
+
+  router.post('/checks/:month', need('checks', 'e'), async (req, res) => {
+    const month = checkMonth(req.params.month);
+    const { forwarderId, kind, state, memo, reasons } = req.body;
+    const me = req.access.member;
+    const vendor = (await buildChecks(pool, month)).vendors.find(v => v.id === forwarderId);
+    const item = me && vendor?.items.find(i => i.memberId === me.id && i.kind === kind);
+    if (!item) fail(404, '내 확인 항목이 아닙니다.');
+    if (!['ok', 'problem', 'wait'].includes(state)) fail(400, '상태가 올바르지 않습니다.');
+    if (state === 'problem' && !String(memo || '').trim()) fail(400, '문제 내용을 적어 주세요.');
+    if (kind === 'air') {
+      for (const c of item.countries) {
+        const text = String(reasons?.[c.country] || '').trim();
+        if (text) await q(`INSERT INTO logi_air_reasons VALUES ($1,$2,$3,$4) ON CONFLICT (month, forwarder_id, country) DO UPDATE SET reason = $4`, [month, forwarderId, c.country, text]);
+        else if (state === 'ok' && !vendor.air.find(a => a.country === c.country)?.reason) fail(400, `${c.country} AIR 사유를 입력해 주세요.`);
+      }
+    }
+    await q(`INSERT INTO logi_checks (month, forwarder_id, member_id, kind, state, memo) VALUES ($1,$2,$3,$4,$5,$6)
+             ON CONFLICT (month, forwarder_id, member_id, kind) DO UPDATE SET state = $5, memo = $6, at = NOW()`,
+    [month, forwarderId, me.id, kind, state, String(memo || '').slice(0, 1000) || null]);
+    await q('INSERT INTO logi_history (month, forwarder_id, action, by_email, note) VALUES ($1,$2,$3,$4,$5)', [month, forwarderId, `check_${state}`, req.user.email, kind]);
+    res.json({ message: '저장했습니다.' });
+  });
+
+  // ── 확인 현황 / 세금계산서 메일 ────────────────
+  router.get('/confirm/:month', need('confirm'), async (req, res) => {
+    const month = checkMonth(req.params.month);
+    res.json({ ...await buildChecks(pool, month), template: await setting('mail', MAIL_DEFAULT), canEdit: req.access.perms.confirm.includes('e'), myId: req.access.member?.id || null });
+  });
+
+  router.post('/confirm/:month/mail-sent', need('confirm', 'e'), async (req, res) => {
+    await q('INSERT INTO logi_mail_log (month, forwarder_id, receivers, by_email) VALUES ($1,$2,$3,$4)',
+      [checkMonth(req.params.month), String(req.body.forwarderId), String(req.body.receivers), req.user.email]);
+    res.json({ message: '발송 기록을 남겼습니다.' });
+  });
+
+  router.put('/confirm/:month/tax', need('confirm', 'e'), async (req, res) => {
+    const month = checkMonth(req.params.month);
+    const { forwarderId, kind, done } = req.body;
+    if (!['sea', 'air'].includes(kind)) fail(400, '형식 오류');
+    await q('DELETE FROM logi_tax_done WHERE month = $1 AND forwarder_id = $2 AND kind = $3', [month, forwarderId, kind]);
+    if (done) await q('INSERT INTO logi_tax_done VALUES ($1,$2,$3)', [month, forwarderId, kind]);
+    res.json({ message: '저장했습니다.' });
+  });
+
+  router.put('/settings/mail', need('settings', 'e'), async (req, res) => {
+    const value = { subject: String(req.body.subject || '').slice(0, 200), body: String(req.body.body || '').slice(0, 4000) };
+    if (!value.subject.trim() || !value.body.trim()) fail(400, '제목과 본문을 입력해 주세요.');
+    await q(`INSERT INTO logi_settings VALUES ('mail', $1) ON CONFLICT (key) DO UPDATE SET value = $1`, [JSON.stringify(value)]);
+    res.json({ message: '메일 문구를 저장했습니다.' });
+  });
+
+  // ── 팀원 관리 ─────────────────────────────────
+  router.get('/team', need('team'), async (req, res) => {
+    const members = await q(`SELECT m.*, u.is_first_login, u.id IS NOT NULL AS has_account FROM logi_members m LEFT JOIN users u ON LOWER(u.email) = LOWER(m.email) ORDER BY m.id`);
+    const countries = await q('SELECT * FROM logi_member_countries WHERE to_month IS NULL OR to_month >= $1', [lastMonth()]);
+    res.json({
+      members: members.map(m => ({ ...m, countries: countries.filter(c => c.member_id === m.id) })),
+      defaults: DEFAULT_PERMS, superAdmin: req.access.superAdmin
+    });
+  });
+
+  async function ensureAccount(email, role) {
+    const userRole = role === 'team' ? 'admin' : 'staff';
+    const found = (await q('SELECT role FROM users WHERE LOWER(email) = $1', [email]))[0];
+    if (!found) {
+      const hash = await bcrypt.hash(process.env.DEFAULT_INITIAL_PASSWORD || crypto.randomUUID(), 10);
+      await q('INSERT INTO users (email, password_hash, role, is_first_login) VALUES ($1,$2,$3,true)', [email, hash, userRole]);
+    } else if (found.role === 'forwarder') {
+      fail(400, `${email} 은 업체 계정입니다. 업체 정보에서 관리해 주세요.`);
+    } else if (found.role !== 'super_admin' && found.role !== userRole) {
+      await q('UPDATE users SET role = $2 WHERE LOWER(email) = $1', [email, userRole]);
+    }
+  }
+
+  async function setCountries(memberId, list, from) {
+    const open = await q('SELECT * FROM logi_member_countries WHERE member_id = $1 AND to_month IS NULL', [memberId]);
+    for (const o of open.filter(o => !list.includes(o.country))) {
+      if (o.from_month >= from) await q('DELETE FROM logi_member_countries WHERE member_id = $1 AND country = $2 AND from_month = $3', [memberId, o.country, o.from_month]);
+      else await q('UPDATE logi_member_countries SET to_month = $4 WHERE member_id = $1 AND country = $2 AND from_month = $3', [memberId, o.country, o.from_month, prevMonth(from)]);
+    }
+    for (const c of list.filter(c => !open.some(o => o.country === c))) {
+      await q('INSERT INTO logi_member_countries (member_id, country, from_month) VALUES ($1,$2,$3) ON CONFLICT (member_id, country, from_month) DO UPDATE SET to_month = NULL', [memberId, c, from]);
+    }
+  }
+
+  // 추가·수정. 최고관리자는 전부, 그 외 수정 권한자는 담당 국가만
+  router.put('/team', need('team'), async (req, res) => {
+    const { id, name, role, perms, active, countries, from } = req.body;
+    const email = String(req.body.email || '').trim().toLowerCase();
+    const sa = req.access.superAdmin;
+    let memberId = Number(id) || null;
+    if (countries && (!Array.isArray(countries) || countries.some(c => !ASSIGNABLE.includes(c)) || !isMonth(from))) fail(400, '담당 국가와 적용 월을 확인해 주세요.');
+    if (sa) {
+      if (!String(name || '').trim()) fail(400, '이름을 입력해 주세요.');
+      if (email && !EMAIL.test(email)) fail(400, '이메일 형식을 확인해 주세요.');
+      if (!['internal', 'team'].includes(role)) fail(400, '역할을 선택해 주세요.');
+      const dup = email && (await q('SELECT id FROM logi_members WHERE LOWER(email) = $1', [email]))[0];
+      if (dup && dup.id !== memberId) fail(400, '이미 등록된 이메일입니다.');
+      const clean = perms ? Object.fromEntries(Object.entries(perms).filter(([k, v]) => MENUS[k] && ['v', 've'].includes(v))) : null;
+      const values = [name.trim(), email || null, role, clean && JSON.stringify(clean), active !== false];
+      if (memberId) await q('UPDATE logi_members SET name=$1, email=$2, role=$3, perms=$4, active=$5 WHERE id=$6', [...values, memberId]);
+      else memberId = (await q('INSERT INTO logi_members (name, email, role, perms, active) VALUES ($1,$2,$3,$4,$5) RETURNING id', values))[0].id;
+      if (email && active !== false) await ensureAccount(email, role);
+      // 중지하면 내부 담당자 계정의 로그인을 막는다
+      if (email && active === false) await q(`DELETE FROM users WHERE LOWER(email) = $1 AND role = 'staff'`, [email]);
+    } else if (!memberId || !countries) {
+      fail(403, '팀원 추가와 권한 변경은 최고관리자만 할 수 있습니다.');
+    }
+    if (countries) await setCountries(memberId, countries, from);
+    await q('INSERT INTO logi_history (month, action, by_email, note) VALUES ($1,$2,$3,$4)', ['0000-00', 'team_change', req.user.email, `member ${memberId}`]);
+    res.json({ message: '저장했습니다.', id: memberId });
+  });
+
+  // 초기값 붙여넣기: 이름 [탭] 이메일 [탭] 역할(내부/물류팀) [탭] 국가들(쉼표). 국가@2026-12 = 그 달부터, 국가~2026-11 = 그 달까지
+  router.post('/team/import', need('team', 'e'), async (req, res) => {
+    if (!req.access.superAdmin) fail(403, '최고관리자만 할 수 있습니다.');
+    const errors = [];
+    let count = 0;
+    for (const line of String(req.body.text || '').split('\n').filter(l => l.trim())) {
+      const [name, rawEmail = '', roleText = '', list = ''] = line.split('\t').map(s => s.trim());
+      const email = rawEmail.toLowerCase();
+      if (!name || (email && !EMAIL.test(email))) { errors.push(line); continue; }
+      const role = roleText.includes('물류') ? 'team' : 'internal';
+      let member = (await q('SELECT id FROM logi_members WHERE name = $1', [name]))[0];
+      if (!member) member = (await q('INSERT INTO logi_members (name, email, role) VALUES ($1,$2,$3) RETURNING id', [name, email || null, role]))[0];
+      else await q('UPDATE logi_members SET email=$2, role=$3 WHERE id=$1', [member.id, email || null, role]);
+      await q('DELETE FROM logi_member_countries WHERE member_id = $1', [member.id]);
+      for (const token of list.split(',').map(s => s.trim()).filter(Boolean)) {
+        const m = /^(.+?)(?:@(\d{4}-\d{2}))?(?:~(\d{4}-\d{2}))?$/.exec(token);
+        if (!ASSIGNABLE.includes(m[1])) { errors.push(`${name}: ${token}`); continue; }
+        await q('INSERT INTO logi_member_countries VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING', [member.id, m[1], m[2] || '0000-00', m[3] || null]);
+      }
+      if (email) await ensureAccount(email, role).catch(e => errors.push(`${name}: ${e.message}`));
+      count++;
+    }
+    res.json({ message: `${count}명을 반영했습니다.`, errors });
+  });
+
+  // ── 업체 정보 ─────────────────────────────────
+  router.get('/vendors', need('vendors'), async (req, res) => {
+    const [vendors, info, countries] = await Promise.all([
+      q('SELECT id, name, email FROM forwarders ORDER BY name'), q('SELECT * FROM logi_vendor_info'), q('SELECT * FROM logi_vendor_countries')
+    ]);
+    res.json(vendors.map(v => {
+      const i = info.find(x => x.forwarder_id === v.id);
+      return {
+        id: v.id, name: v.name, email: v.email, type: i?.type || 'forwarder', taxEmails: i?.tax_emails || [], memo: i?.memo || '',
+        active: i?.active ?? true,
+        countries: countries.filter(c => c.forwarder_id === v.id).map(c => c.country).sort((a, b) => COUNTRY_NAMES.indexOf(a) - COUNTRY_NAMES.indexOf(b))
+      };
+    }));
+  });
+
+  router.put('/vendors/:id', need('vendors', 'e'), async (req, res) => {
+    const { type, memo, active } = req.body;
+    const emails = (req.body.taxEmails || []).map(e => String(e).trim().toLowerCase()).filter(Boolean);
+    const countries = [...new Set(req.body.countries || [])];
+    if (!['forwarder', 'broker', 'other'].includes(type)) fail(400, '업체 유형을 선택해 주세요.');
+    if (emails.length > 3 || emails.some(e => !EMAIL.test(e)) || new Set(emails).size !== emails.length) fail(400, '세금계산서 이메일은 형식에 맞게, 중복 없이 3개까지 입력해 주세요.');
+    if (countries.some(c => !COUNTRY_NAMES.includes(c))) fail(400, '국가 목록에 없는 국가가 있습니다.');
+    if (!(await q('SELECT 1 FROM forwarders WHERE id = $1', [req.params.id])).length) fail(404, '업체가 없습니다.');
+    await q(`INSERT INTO logi_vendor_info (forwarder_id, type, tax_emails, memo, active) VALUES ($1,$2,$3,$4,$5)
+             ON CONFLICT (forwarder_id) DO UPDATE SET type=$2, tax_emails=$3, memo=$4, active=$5`,
+    [req.params.id, type, JSON.stringify(emails), String(memo || '').slice(0, 1000), active !== false]);
+    await q('DELETE FROM logi_vendor_countries WHERE forwarder_id = $1', [req.params.id]);
+    for (const c of countries) await q('INSERT INTO logi_vendor_countries VALUES ($1,$2)', [req.params.id, c]);
+    await q(`INSERT INTO logi_history (month, forwarder_id, action, by_email, note) VALUES ('0000-00',$1,'countries_set',$2,$3)`,
+      [req.params.id, req.user.email, `tax: ${emails.join(', ')}`]);
+    res.json({ message: '저장했습니다.' });
+  });
+
+  // ── 기타 비용 ─────────────────────────────────
+  router.get('/extra/:month', need('extra'), async (req, res) => {
+    res.json(await q(`SELECT i.id, i.name, i.vendor, i.include_ratio, c.amount::float8 AS amount, c.filename
+      FROM logi_items i LEFT JOIN logi_item_costs c ON c.item_id = i.id AND c.month = $1 WHERE i.active ORDER BY i.id`, [checkMonth(req.params.month)]));
+  });
+
+  router.put('/extra/:month', need('extra', 'e'), async (req, res) => {
+    const month = checkMonth(req.params.month);
+    for (const item of req.body.items || []) {
+      const amount = item.amount === null || item.amount === '' ? null : Number(item.amount);
+      if (amount !== null && (!Number.isInteger(amount) || amount < 0)) fail(400, '금액은 0 이상의 정수입니다.');
+      await q('UPDATE logi_items SET vendor = $2, include_ratio = $3 WHERE id = $1', [item.id, String(item.vendor || '').slice(0, 100), !!item.include_ratio]);
+      await q('INSERT INTO logi_item_costs (month, item_id, amount) VALUES ($1,$2,$3) ON CONFLICT (month, item_id) DO UPDATE SET amount = $3', [month, item.id, amount]);
+    }
+    res.json({ message: '저장했습니다.' });
+  });
+
+  router.post('/extra-items', need('extra', 'e'), async (req, res) => {
+    const name = String(req.body.name || '').trim().slice(0, 100);
+    if (!name) fail(400, '항목 이름을 입력해 주세요.');
+    await q('INSERT INTO logi_items (name) VALUES ($1) ON CONFLICT (name) DO UPDATE SET active = TRUE', [name]);
+    res.json({ message: '항목을 추가했습니다.' });
+  });
+  router.delete('/extra-items/:id', need('extra', 'e'), async (req, res) => {
+    await q('UPDATE logi_items SET active = FALSE WHERE id = $1', [Number(req.params.id) || 0]);
+    res.json({ message: '항목을 숨겼습니다. 지난 기록은 남습니다.' });
+  });
+
+  router.post('/extra/:month/file/:id', need('extra', 'e'), rawBody, async (req, res) => {
+    const name = String(req.query.name || '').replace(/[\\/:*?"<>|]/g, '_').slice(-200);
+    if (!/\.(pdf|xlsx|xls|jpe?g|png)$/i.test(name) || !req.body?.length || req.body.length > 20 * 1024 * 1024) fail(400, 'PDF, 엑셀, JPG, PNG (20MB 이하)만 올릴 수 있습니다.');
+    await q('INSERT INTO logi_item_costs (month, item_id, filename, content) VALUES ($1,$2,$3,$4) ON CONFLICT (month, item_id) DO UPDATE SET filename = $3, content = $4',
+      [checkMonth(req.params.month), Number(req.params.id), name, req.body]);
+    res.json({ message: '업로드 완료' });
+  });
+  router.get('/extra/:month/file/:id', need('extra'), async (req, res) => {
+    const f = (await q('SELECT filename, content FROM logi_item_costs WHERE month = $1 AND item_id = $2', [checkMonth(req.params.month), Number(req.params.id) || 0]))[0];
+    if (!f?.content) fail(404, '파일이 없습니다.');
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(f.filename)}`);
+    res.send(f.content);
+  });
+
+  // ── 과거 내역 ─────────────────────────────────
+  async function history(from, to) {
+    if (!isMonth(from) || !isMonth(to) || from > to) fail(400, '기간을 확인해 주세요.');
+    const [sap, subs, amounts] = await Promise.all([
+      q('SELECT month, data FROM logi_sap WHERE month BETWEEN $1 AND $2', [from, to]),
+      q(`SELECT s.month, f.name AS vendor, r.country, r.sea_cost::float8 AS sea, r.air_cost::float8 AS air, r.sea_bl, r.air_bl
+         FROM logi_rows r JOIN logi_submissions s ON s.id = r.submission_id JOIN forwarders f ON f.id = s.forwarder_id
+         WHERE s.status = 'submitted' AND s.month BETWEEN $1 AND $2`, [from, to]),
+      q('SELECT country, month, amount::float8 AS amount FROM logi_export_amounts WHERE month BETWEEN $1 AND $2', [from, to])
+    ]);
+    const master = [...COUNTRIES, ...EXTRA_ROWS];
+    const sapMonths = new Set(sap.map(s => s.month));
+    const raw = sap.map(s => ({ ...s.data, region: REGION_OF[s.data.국가명] || '기타', source: 'SAP' }));
+    const grouped = {};
+    for (const r of subs) {
+      if (sapMonths.has(r.month) || isReference(r.vendor)) continue;
+      const c = master.find(x => x.country === r.country) || {};
+      const g = grouped[`${r.month}|${r.country}`] ||= {
+        판매처: c.seller || '', 판매처명: c.sellerName || '', 국가: c.code || '', 국가명: r.country, 월: r.month,
+        수출금액: amounts.find(a => a.month === r.month && a.country === r.country)?.amount ?? null,
+        '해상포워딩 비용': 0, '항공운송 비용': 0, '포워딩 비용 합계': 0, '해상BL 건수': 0, 'AIR BL 건수': 0, '물류비 비율': null,
+        region: REGION_OF[r.country] || '기타', source: 'SAP 미업로드'
+      };
+      g['해상포워딩 비용'] += r.sea || 0; g['항공운송 비용'] += r.air || 0; g['포워딩 비용 합계'] += (r.sea || 0) + (r.air || 0);
+      g['해상BL 건수'] += r.sea_bl || 0; g['AIR BL 건수'] += r.air_bl || 0;
+    }
+    raw.push(...Object.values(grouped));
+    raw.sort((a, b) => a.월.localeCompare(b.월) || master.findIndex(c => c.country === a.국가명) - master.findIndex(c => c.country === b.국가명));
+    const byVendor = {};
+    for (const r of subs) {
+      const g = byVendor[`${r.month}|${r.vendor}`] ||= { 월: r.month, 업체: r.vendor, 해상: 0, AIR: 0, 합계: 0, '해상 B/L': 0, 'AIR B/L': 0 };
+      g.해상 += r.sea || 0; g.AIR += r.air || 0; g.합계 += (r.sea || 0) + (r.air || 0); g['해상 B/L'] += r.sea_bl || 0; g['AIR B/L'] += r.air_bl || 0;
+    }
+    return { raw, vendors: Object.values(byVendor).sort((a, b) => a.월.localeCompare(b.월) || a.업체.localeCompare(b.업체)) };
+  }
+  router.get('/history', need('history'), async (req, res) => res.json(await history(req.query.from, req.query.to)));
+  router.get('/history/export', need('history'), async (req, res) => {
+    const { from, to, format } = req.query;
+    const { raw } = await history(from, to);
+    if (format === 'raw') {
+      return sendXlsx(res, `RAW_${from}_${to}.xlsx`, [{
+        name: 'Sheet1', header: ['country', 'region', 'month', 'export', 'sea_cost', 'air_cost', 'cost', 'sea_bl', 'air_bl'],
+        rows: raw.map(r => [r.국가명, r.region, r.월, r.수출금액, r['해상포워딩 비용'], r['항공운송 비용'], r['포워딩 비용 합계'], r['해상BL 건수'], r['AIR BL 건수']])
+      }]);
+    }
+    await sendXlsx(res, `SAP형식_${from}_${to}.xlsx`, [{ name: 'Sheet1', header: SAP_COLUMNS, rows: raw.map(r => SAP_COLUMNS.map(c => r[c])) }]);
+  });
+
+  // ── 자료 관리: SAP 물류비, 패킹정보 ─────────────
+  const TABS = { sap: 'logi_sap', packing: 'logi_packing' };
+  const tabNeed = mode => (req, res, next) => {
+    if (!TABS[req.params.tab]) return res.status(404).json({ error: '없는 탭입니다.' });
+    return need(req.params.tab, mode)(req, res, next);
+  };
+
+  router.get('/data/:tab', tabNeed('v'), async (req, res) => {
+    const table = TABS[req.params.tab];
+    const rows = (await q(`SELECT data FROM ${table} ORDER BY ${table === 'logi_sap' ? 'month DESC, key' : 'code'} LIMIT 500`)).map(r => r.data);
+    const count = (await q(`SELECT COUNT(*)::int AS n FROM ${table}`))[0].n;
+    const last = (await q('SELECT id, filename, by_email, at, added, changed, same FROM logi_uploads WHERE tab = $1 ORDER BY id DESC LIMIT 1', [req.params.tab]))[0] || null;
+    res.json({ rows, count, last, canEdit: req.access.perms[req.params.tab].includes('e') });
+  });
+
+  router.post('/data/:tab/upload', tabNeed('e'), rawBody, async (req, res) => {
+    const { tab } = req.params;
+    const filename = String(req.query.name || '');
+    if (!req.body?.length) fail(400, '빈 파일입니다.');
+    let incoming, errors = [];
+    if (tab === 'sap') {
+      const parsed = parseSap(await readTable(req.body, filename, SAP_COLUMNS));
+      errors = parsed.errors;
+      incoming = parsed.out.map(r => ({ id: [r.key, r.month], data: r.data }));
+    } else {
+      const records = await readTable(req.body, filename, ['물류코드', '팔레트당 수량']);
+      incoming = [];
+      for (const r of records) {
+        const { _line, ...data } = r;
+        const code = String(data.물류코드 || '').trim();
+        if (!code || toNumber(data.팔레트당수량) === null || Number.isNaN(toNumber(data.팔레트당수량))) errors.push(`${_line}행: 물류코드 또는 팔레트당 수량을 확인해 주세요`);
+        else incoming.push({ id: [code], data });
+      }
+    }
+    const where = tab === 'sap' ? 'key = $1 AND month = $2' : 'code = $1';
+    const all = await q(`SELECT * FROM ${TABS[tab]}`);
+    const existing = new Map(all.map(r => [tab === 'sap' ? `${r.key}|${r.month.trim()}` : r.code, r.data]));
+    const unique = [...new Map(incoming.map(r => [r.id.join('|'), r])).values()];
+    const same = (a, b) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
+    const added = unique.filter(r => !existing.has(r.id.join('|')));
+    const changed = unique.filter(r => existing.has(r.id.join('|')) && !same(existing.get(r.id.join('|')), r.data));
+    const summary = { added: added.length, changed: changed.length, same: unique.length - added.length - changed.length, errors: errors.slice(0, 50), errorCount: errors.length };
+    const cutoff = prevMonth(prevMonth(lastMonth()));
+    summary.oldOverwrite = tab === 'sap' && changed.some(r => r.id[1] < cutoff);
+    summary.sample = changed.slice(0, 20).map(r => ({ key: r.id.join(' / '), before: existing.get(r.id.join('|')), after: r.data }));
+    if (req.query.apply !== '1') return res.json(summary);
+    if (summary.oldOverwrite && req.query.old !== '1') fail(409, '오래된 달을 덮어씁니다. 확인 칸에 체크해 주세요.');
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      for (const r of [...added, ...changed]) {
+        if (tab === 'sap') await client.query('INSERT INTO logi_sap VALUES ($1,$2,$3) ON CONFLICT (key, month) DO UPDATE SET data = $3', [...r.id, r.data]);
+        else await client.query('INSERT INTO logi_packing VALUES ($1,$2) ON CONFLICT (code) DO UPDATE SET data = $2', [...r.id, r.data]);
+      }
+      const previous = [...added.map(r => ({ id: r.id, data: null })), ...changed.map(r => ({ id: r.id, data: existing.get(r.id.join('|')) }))];
+      await client.query('INSERT INTO logi_uploads (tab, filename, by_email, added, changed, same, previous) VALUES ($1,$2,$3,$4,$5,$6,$7)',
+        [tab, filename.slice(-200), req.user.email, added.length, changed.length, summary.same, JSON.stringify({ where, rows: previous })]);
+      await client.query('COMMIT');
+    } catch (e) {
+      await client.query('ROLLBACK');
+      throw e;
+    } finally {
+      client.release();
+    }
+    res.json({ ...summary, applied: true });
+  });
+
+  router.post('/data/:tab/undo', tabNeed('e'), async (req, res) => {
+    const { tab } = req.params;
+    const last = (await q('SELECT * FROM logi_uploads WHERE tab = $1 ORDER BY id DESC LIMIT 1', [tab]))[0];
+    if (!last) fail(404, '되돌릴 업로드가 없습니다.');
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      for (const r of last.previous.rows) {
+        const where = tab === 'sap' ? 'key = $1 AND month = $2' : 'code = $1';
+        if (r.data === null) await client.query(`DELETE FROM ${TABS[tab]} WHERE ${where}`, r.id);
+        else await client.query(`UPDATE ${TABS[tab]} SET data = $${r.id.length + 1} WHERE ${where}`, [...r.id, r.data]);
+      }
+      await client.query('DELETE FROM logi_uploads WHERE id = $1', [last.id]);
+      await client.query('COMMIT');
+    } catch (e) {
+      await client.query('ROLLBACK');
+      throw e;
+    } finally {
+      client.release();
+    }
+    res.json({ message: '마지막 업로드를 되돌렸습니다.' });
+  });
+
+  router.get('/data/:tab/export', tabNeed('v'), async (req, res) => {
+    const table = TABS[req.params.tab];
+    const rows = (await q(`SELECT data FROM ${table} ORDER BY ${table === 'logi_sap' ? 'month, key' : 'code'}`)).map(r => r.data);
+    const header = table === 'logi_sap' ? SAP_COLUMNS : [...new Set(rows.flatMap(Object.keys))];
+    await sendXlsx(res, `${req.params.tab}.xlsx`, [{ name: 'Sheet1', header, rows: rows.map(r => header.map(h => r[h])) }]);
+  });
+}

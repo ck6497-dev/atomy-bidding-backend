@@ -4,6 +4,7 @@ import { logiGet, logiSend, logiUpload, logiDownload, esc, won, monthLabel } fro
 import { showToast } from '../components/Toast.js';
 
 const FIELDS = [['sea_cost', '해상 비용(원)'], ['air_cost', 'AIR 비용(원)'], ['sea_bl', '해상 B/L'], ['air_bl', 'AIR B/L']];
+const deadline = m => { const [y, mm] = m.split('-').map(Number); return new Date(Date.UTC(y, mm, 10)).toISOString().slice(0, 10); };
 const digits = v => String(v ?? '').replace(/[^\d]/g, '');
 
 export async function renderLogiInputPage(container) {
@@ -31,7 +32,7 @@ export async function renderLogiInputPage(container) {
     const badge = locked() ? '<span class="badge badge-closed">제출 완료 (잠금)</span>' : '<span class="badge badge-preparing">작성 중</span>';
     container.innerHTML = `
       <div class="page-header">
-        <h2>🚢 ${monthLabel(month)} 물류비 입력 ${badge}</h2>
+        <h2>🚢 ${monthLabel(month)} 물류비 입력 ${badge} <small class="logi-deadline">제출 마감 ${deadline(month)}</small></h2>
         <div class="logi-actions">
           <span>${esc(data.vendor)}</span>
           <input type="month" id="logi-month" class="form-input" value="${month}" max="${meta.lastMonth}" aria-label="월 선택">
