@@ -1,0 +1,29 @@
+.logi-card { padding: 1.25rem; margin-bottom: 1rem; }
+.logi-card-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 0.75rem; }
+.logi-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.logi-note { color: var(--text-secondary); margin-bottom: 0.75rem; font-size: var(--font-sm); }
+.logi-layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 1rem; align-items: start; }
+@media (max-width: 1100px) { .logi-layout { grid-template-columns: 1fr; } }
+.logi-side { display: flex; flex-direction: column; gap: 8px; position: sticky; top: 80px; }
+.logi-scroll { overflow-x: auto; margin-bottom: 0.75rem; }
+.logi-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.logi-table th, .logi-table td { padding: 6px 8px; }
+.logi-table th { white-space: nowrap; }
+.logi-table input.logi-num { width: 100%; min-width: 80px; padding: 6px; border: 1px solid var(--border-color); border-radius: 4px; background: var(--bg-secondary); color: var(--text-primary); }
+input.logi-num { text-align: right; }
+.logi-right { text-align: right; white-space: nowrap; }
+.logi-wrap { max-width: 260px; }
+.logi-line { display: flex; justify-content: space-between; gap: 8px; }
+.logi-strong { font-weight: 700; border-top: 1px solid var(--border-color); padding-top: 6px; }
+.logi-checklist { list-style: none; margin-top: 8px; }
+.logi-ok { color: var(--success); }
+.logi-error { color: var(--danger); }
+.logi-warn { display: block; color: var(--warning); font-weight: 400; font-size: 12px; }
+.logi-drop { display: block; border: 2px dashed var(--border-light); border-radius: 8px; padding: 1.25rem; text-align: center; cursor: pointer; margin: 0.75rem 0; }
+.logi-files { list-style: none; margin: 0.5rem 0 1rem; }
+.logi-files li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 0; }
+.logi-link { background: none; border: none; color: var(--accent); cursor: pointer; text-decoration: underline; font: inherit; text-align: left; }
+.logi-country-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.logi-month { width: auto; }
+#logi-amounts { width: 100%; margin-bottom: 8px; }
+.logi-table .badge { white-space: nowrap; }

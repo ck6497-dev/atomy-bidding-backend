@@ -8,6 +8,7 @@ import pg from 'pg';
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
+import { createLogisticsRouter, initLogisticsDB } from './logistics/server.js';
 
 dotenv.config();
 
@@ -208,6 +209,7 @@ async function initDB() {
       );
     `);
     console.log('✅ DB 초기화 완료 - 모든 테이블이 준비되었습니다.');
+    await initLogisticsDB(client);
     
     // DB 초기화 후 1회만 마감 체크 (setInterval 제거 → DB 과부하 방지)
     await checkAndCloseBiddings();
@@ -933,6 +935,9 @@ app.post('/api/rates/revoke', authenticateToken, requireSuperAdmin, async (req, 
     client.release();
   }
 });
+
+// ─── 월 물류비 API ───────────────────────────────────────────────────────────
+app.use('/api/logi', createLogisticsRouter({ pool, authenticateToken, requireAdmin, requireSuperAdmin, findForwarderIdByEmail }));
 
 // ─── 정적 파일 서빙 (Render 배포용) ──────────────────────────────────────────
 const __filename = fileURLToPath(import.meta.url);
