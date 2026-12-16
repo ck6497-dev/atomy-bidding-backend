@@ -24,12 +24,17 @@ export function renderSidebar(container) {
       { path: '#/routes', icon: '🗺️', text: '노선 관리' },
       { path: '#/forwarders', icon: '🏢', text: '포워더 관리' },
       { path: '#/bidding', icon: '📋', text: '입찰 관리' },
-      { path: '#/logi-status', icon: '📦', text: '월 물류비' }
+      { path: '#/logi-status', icon: '📦', text: '월 물류비' },
+      { path: '#/logi-vendors', icon: '🧾', text: '업체 정보(물류비)' },
+      { path: '#/logi-data', icon: '🗂️', text: '자료 관리' },
+      { path: '#/logi-team', icon: '👥', text: '팀원·담당 국가' }
     ];
     
     if (session.role === 'super_admin') {
       menuItems.push({ path: '#/admins', icon: '👑', text: '팀원(관리자) 관리' });
     }
+  } else if (session.role === 'staff') {
+    menuItems = [{ path: '#/logi-checks', icon: '📦', text: '월 물류비' }];
   } else if (session.role === 'forwarder') {
     menuItems = [
       { path: '#/rate-entry', icon: '📝', text: '운임 입력' },

@@ -3,7 +3,8 @@ import { getToken, clearSession } from './store.js';
 async function request(path, options = {}) {
   const headers = { Authorization: `Bearer ${getToken()}`, ...options.headers };
   const res = await fetch(`/api/logi${path}`, { ...options, headers });
-  if (res.status === 401 || res.status === 403) {
+  const denied = res.status === 403 && /토큰/.test((await res.clone().json().catch(() => ({}))).error || '');
+  if (res.status === 401 || denied) {
     clearSession();
     window.location.hash = '#/login';
     throw new Error('인증이 만료되었습니다. 다시 로그인해주세요.');

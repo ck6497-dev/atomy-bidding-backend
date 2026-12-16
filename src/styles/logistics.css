@@ -27,3 +27,20 @@ input.logi-num { text-align: right; }
 .logi-month { width: auto; }
 #logi-amounts { width: 100%; margin-bottom: 8px; }
 .logi-table .badge { white-space: nowrap; }
+.logi-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 1rem; border-bottom: 1px solid var(--border-color); }
+.logi-tabs a { padding: 8px 14px; color: var(--text-secondary); text-decoration: none; border-bottom: 3px solid transparent; }
+.logi-tabs a.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 700; }
+.logi-split { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 1rem; align-items: start; }
+@media (max-width: 900px) { .logi-split { grid-template-columns: 1fr; } }
+.logi-item { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; width: 100%; text-align: left; padding: 10px; margin-bottom: 6px; border: 1px solid var(--border-color); border-radius: 8px; background: transparent; color: var(--text-primary); cursor: pointer; }
+.logi-item small { grid-column: 1 / -1; color: var(--text-secondary); }
+.logi-item.active { border-color: var(--accent); border-width: 2px; }
+.logi-chip { display: inline-block; margin: 2px 4px 2px 0; padding: 3px 8px; border: 1px solid var(--border-light); border-radius: 6px; white-space: nowrap; font-size: 12px; }
+.logi-chip.ok { color: var(--success); border-color: var(--success); }
+.logi-chip.wait { color: var(--warning); border-color: var(--warning); }
+.logi-chip.problem { color: var(--danger); border-color: var(--danger); }
+.logi-wide { width: 100%; margin-bottom: 6px; }
+.logi-preview { white-space: pre-wrap; border: 1px solid var(--border-color); border-radius: 6px; padding: 10px; }
+.logi-sub { display: block; color: var(--text-secondary); }
+.logi-deadline { font-size: 13px; font-weight: 400; color: var(--text-secondary); }
+.logi-compact { font-size: 12px; }

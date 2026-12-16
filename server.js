@@ -229,6 +229,8 @@ function authenticateToken(req, res, next) {
 
   jwt.verify(token, JWT_SECRET, (err, user) => {
     if (err) return res.status(403).json({ error: '유효하지 않은 토큰입니다.' });
+    // 내부 담당자(staff)는 월 물류비 기능만 사용할 수 있다
+    if (user.role === 'staff' && !req.originalUrl.startsWith('/api/logi')) return res.status(403).json({ error: '권한이 없습니다.' });
     req.user = user;
     next();
   });
@@ -937,7 +939,7 @@ app.post('/api/rates/revoke', authenticateToken, requireSuperAdmin, async (req, 
 });
 
 // ─── 월 물류비 API ───────────────────────────────────────────────────────────
-app.use('/api/logi', createLogisticsRouter({ pool, authenticateToken, requireAdmin, findForwarderIdByEmail }));
+app.use('/api/logi', createLogisticsRouter({ pool, authenticateToken, findForwarderIdByEmail }));
 
 // ─── 정적 파일 서빙 (Render 배포용) ──────────────────────────────────────────
 const __filename = fileURLToPath(import.meta.url);
