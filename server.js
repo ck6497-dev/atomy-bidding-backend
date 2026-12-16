@@ -9,11 +9,13 @@ import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
 import { createLogisticsRouter, initLogisticsDB } from './logistics/server.js';
+import { findVendorByEmail } from './logistics/vendors.js';
 
 dotenv.config();
 
 const { Pool } = pg;
 const app = express();
+app.set('trust proxy', 1); // Render 뒤에서 접속자별로 로그인 시도 횟수를 센다
 const port = process.env.PORT || 3001;
 const JWT_SECRET = process.env.JWT_SECRET || crypto.randomBytes(32).toString('hex');
 
@@ -139,7 +141,7 @@ async function initDB() {
         [superAdminEmail.toLowerCase().trim(), hash]
       );
     }
-    console.log(`✅ 슈퍼 관리자 계정 비밀번호 초기화 완료 (이메일: ${superAdminEmail} / 초기 비밀번호: ${defaultPassword})`);
+    console.log(`✅ 슈퍼 관리자 계정 비밀번호 초기화 완료 (이메일: ${superAdminEmail})`);
 
     // 포워더 테이블 (users.id를 참조하도록 변경할 수도 있으나 기존 로직 유지를 위해 분리)
     await client.query(`
@@ -167,7 +169,10 @@ async function initDB() {
       }
     }
     // 최초 로그인 대상 포워더 비밀번호 해시 일괄 갱신
-    await client.query("UPDATE users SET password_hash = $1 WHERE role = 'forwarder' AND is_first_login = true", [fwHash]);
+    // 물류비 업체로도 등록된 계정은 계정별 임시 비밀번호를 쓰므로 덮어쓰지 않는다
+    const hasVendors = (await client.query("SELECT to_regclass('logi_vendors') AS t")).rows[0].t;
+    const keep = hasVendors ? ' AND NOT EXISTS (SELECT 1 FROM logi_vendors v WHERE v.emails ? LOWER(TRIM(users.email)))' : '';
+    await client.query("UPDATE users SET password_hash = $1 WHERE role = 'forwarder' AND is_first_login = true" + keep, [fwHash]);
 
     // 다른 테이블 유지
     await client.query(`
@@ -229,8 +234,8 @@ function authenticateToken(req, res, next) {
 
   jwt.verify(token, JWT_SECRET, (err, user) => {
     if (err) return res.status(403).json({ error: '유효하지 않은 토큰입니다.' });
-    // 내부 담당자(staff)는 월 물류비 기능만 사용할 수 있다
-    if (user.role === 'staff' && !req.originalUrl.startsWith('/api/logi')) return res.status(403).json({ error: '권한이 없습니다.' });
+    // 내부 담당자(staff)와 물류비 업체는 월 물류비 기능만 사용할 수 있다 (입찰 화면 차단)
+    if (['staff', 'logi_vendor'].includes(user.role) && !req.originalUrl.startsWith('/api/logi')) return res.status(403).json({ error: '권한이 없습니다.' });
     req.user = user;
     next();
   });
@@ -272,6 +277,10 @@ async function findForwarderIdByEmail(clientOrPool, email) {
   return null;
 }
 
+// 지우려는 입찰 계정이 물류비 업체이기도 하면 물류비 계정으로 남긴다
+const keepForLogistics = (client, email) => client.query(
+  "UPDATE users SET role = 'logi_vendor' WHERE LOWER(TRIM(email)) = LOWER(TRIM($1)) AND role = 'forwarder' AND EXISTS (SELECT 1 FROM logi_vendors v WHERE v.emails ? LOWER(TRIM($1)))", [email]);
+
 // ─── AUTH API ────────────────────────────────────────────────────────────────
 // 로그인 (Rate Limiting 적용 및 이메일/비밀번호 trim 처리)
 app.post('/api/login', rateLimitLogin, async (req, res) => {
@@ -292,6 +301,10 @@ app.post('/api/login', rateLimitLogin, async (req, res) => {
     }
 
     const user = result.rows[0];
+    if (user.role === 'logi_vendor' && await findForwarderIdByEmail(pool, user.email)) {
+      await pool.query("UPDATE users SET role = 'forwarder' WHERE id = $1", [user.id]);
+      user.role = 'forwarder';
+    }
     console.log(`[LOGIN USER FOUND] id: ${user.id}, role: ${user.role}, is_first_login: ${user.is_first_login}`);
     
     const validPassword = await bcrypt.compare(cleanPassword, user.password_hash);
@@ -319,6 +332,12 @@ app.post('/api/login', rateLimitLogin, async (req, res) => {
         userInfo.forwarderId = fw.id;
         userInfo.forwarderName = fw.name;
       }
+      userInfo.logiVendor = !!await findVendorByEmail(pool, user.email);
+    }
+    if (user.role === 'logi_vendor') {
+      const vendor = await findVendorByEmail(pool, user.email);
+      if (!vendor) return res.status(401).json({ error: '사용이 중지된 계정입니다. 담당자에게 문의해 주세요.' });
+      userInfo.forwarderName = vendor.name;
     }
     res.json({ token, user: userInfo });
   } catch (error) {
@@ -375,6 +394,11 @@ app.post('/api/set-password', rateLimitLogin, async (req, res) => {
         userInfo.forwarderName = fw.name;
       }
     }
+    if (user.role === 'forwarder') {
+      if (await findForwarderIdByEmail(pool, user.email)) userInfo.logiVendor = !!await findVendorByEmail(pool, user.email);
+      else if (await findVendorByEmail(pool, user.email)) userInfo.logiVendor = true;
+    }
+    if (user.role === 'logi_vendor') userInfo.forwarderName = (await findVendorByEmail(pool, user.email))?.name;
     res.json({ message: '비밀번호가 성공적으로 설정되었습니다.', token, user: userInfo });
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -445,7 +469,7 @@ app.get('/health', (req, res) => {
 });
 
 // ─── 이메일 발송 엔드포인트 (EmailJS 방식) ────────────────────────────────────
-app.post('/api/send-email', authenticateToken, async (req, res) => {
+app.post('/api/send-email', authenticateToken, requireAdmin, async (req, res) => {
   const { to, subject, html, skipCc } = req.body;
   if (!to || !subject || !html) return res.status(400).json({ error: '필수 필드가 누락되었습니다.' });
 
@@ -589,6 +613,7 @@ app.put('/api/forwarders/:id', authenticateToken, requireSuperAdmin, async (req,
     // 삭제된 이메일에 대해서만 users 삭제
     const removedEmails = oldEmails.filter(e => !newEmails.includes(e));
     for (const rem of removedEmails) {
+      await keepForLogistics(client, rem);
       await client.query('DELETE FROM users WHERE LOWER(TRIM(email)) = LOWER(TRIM($1)) AND role = $2', [rem, 'forwarder']);
     }
 
@@ -622,6 +647,7 @@ app.delete('/api/forwarders/:id', authenticateToken, requireSuperAdmin, async (r
       const emails = parseEmails(oldForwarder.rows[0].email);
       await client.query('DELETE FROM forwarders WHERE id = $1', [id]);
       for (const em of emails) {
+        await keepForLogistics(client, em);
         await client.query('DELETE FROM users WHERE email = $1 AND role = $2', [em, 'forwarder']);
       }
     }
@@ -939,7 +965,7 @@ app.post('/api/rates/revoke', authenticateToken, requireSuperAdmin, async (req, 
 });
 
 // ─── 월 물류비 API ───────────────────────────────────────────────────────────
-app.use('/api/logi', createLogisticsRouter({ pool, authenticateToken, findForwarderIdByEmail }));
+app.use('/api/logi', createLogisticsRouter({ pool, authenticateToken }));
 
 // ─── 정적 파일 서빙 (Render 배포용) ──────────────────────────────────────────
 const __filename = fileURLToPath(import.meta.url);

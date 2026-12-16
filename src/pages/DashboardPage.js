@@ -1,3 +1,4 @@
+import { esc } from '../logiApi.js';
 import { 
   getRoutes, getForwarders, getBiddings, getActiveBidding,
   getRates, getAllRates
@@ -245,7 +246,7 @@ export async function renderDashboardPage(container) {
             <td class="rate-cell">${r20}</td>
             <td class="rate-cell">${r40}</td>
             <td class="rate-cell">${ttime}</td>
-            <td class="remark-cell">${remark ? `<span class="remark-text">${remark}<span class="remark-hover-card">${remark}</span></span>` : ''}</td>
+            <td class="remark-cell">${remark ? `<span class="remark-text">${esc(remark)}<span class="remark-hover-card">${esc(remark)}</span></span>` : ''}</td>
           </tr>`;
           
           rowsHtml += html;

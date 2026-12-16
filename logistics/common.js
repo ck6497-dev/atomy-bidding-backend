@@ -29,7 +29,7 @@ export function prevMonth(month) {
 export const MENUS = {
   checks: '내 확인 목록', confirm: '확인 현황(전체)', status: '제출 현황', history: '과거 내역 조회',
   extra: '기타 비용 입력', settings: '설정(메일 문구)', sap: '자료: 월별 SAP 물류비',
-  shipment: '자료: 선적진행현황', packing: '자료: 팔레트 패킹정보', vendors: '업체 정보', team: '팀원 관리'
+  shipment: '자료: 선적진행현황', packing: '자료: 팔레트 패킹정보', vendors: '물류비 업체 관리', team: '팀원 관리'
 };
 const TEAM = { checks: 've', confirm: 've', status: 've', history: 've', extra: 've', settings: 've', sap: 've', shipment: 've', packing: 've', vendors: 've', team: 've' };
 const INTERNAL = { checks: 've', confirm: 'v', history: 'v' };

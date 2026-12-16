@@ -8,6 +8,7 @@ import {
   fail, checkMonth, isMonth, prevMonth, lastMonth, isReference, getAccess,
   MENUS, DEFAULT_PERMS, BROKER_ROW, WAREHOUSE_ROW
 } from './common.js';
+import { cleanLoginEmails, syncVendorAccounts, resetPassword, resetVendorPassword, tempPassword, VENDOR_ROLE } from './vendors.js';
 
 const ASSIGNABLE = [...COUNTRY_NAMES, BROKER_ROW, WAREHOUSE_ROW];
 const EMAIL = /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/;
@@ -17,11 +18,12 @@ const MAIL_DEFAULT = {
   body: '{업체명} 담당자님, 안녕하세요.\n\n{월} 물류비 확인이 끝났습니다.\n아래 금액으로 세금계산서 발행을 부탁드립니다.\n\n해상: {해상금액}원\n항공: {항공금액}원\n\n감사합니다.'
 };
 const SAP_COLUMNS = ['판매처', '판매처명', '국가', '국가명', '월', '수출금액', '해상포워딩 비용', '항공운송 비용', '포워딩 비용 합계', '해상BL 건수', 'AIR BL 건수', '물류비 비율'];
+const SHIPMENT_COLUMNS = ['선적상태', '판매처', '판매처명', '판매오더', '고객P/ONo.(차수)', '오더생성일', '최종선적일', 'ETD', 'ETA', '발주경과일', '자재코드', '고객자재', '자재명', '오더수량', '출고수량', '수출가', '수출통화', '구매오더단가', '구매통화', '공급업체', '미납수량', '단위', '납품요청일', '운송방법'];
 
 export async function initExtraDB(pool) {
   await pool.query(`
     ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
-    ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('super_admin', 'admin', 'forwarder', 'staff'));
+    ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('super_admin', 'admin', 'forwarder', 'staff', 'logi_vendor'));
     CREATE TABLE IF NOT EXISTS logi_members (
       id SERIAL PRIMARY KEY, name VARCHAR(100) NOT NULL, email VARCHAR(200),
       role VARCHAR(20) NOT NULL DEFAULT 'internal', perms JSONB, active BOOLEAN NOT NULL DEFAULT TRUE
@@ -65,6 +67,7 @@ export async function initExtraDB(pool) {
       key VARCHAR(30) NOT NULL, month CHAR(7) NOT NULL, data JSONB NOT NULL, PRIMARY KEY (key, month)
     );
     CREATE TABLE IF NOT EXISTS logi_packing (code VARCHAR(100) PRIMARY KEY, data JSONB NOT NULL);
+    CREATE TABLE IF NOT EXISTS logi_shipment (code VARCHAR(100) PRIMARY KEY, data JSONB NOT NULL);
     CREATE TABLE IF NOT EXISTS logi_uploads (
       id SERIAL PRIMARY KEY, tab VARCHAR(10) NOT NULL, filename VARCHAR(255), by_email VARCHAR(200) NOT NULL,
       added INT, changed INT, same INT, previous JSONB, at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -79,7 +82,7 @@ export async function initExtraDB(pool) {
 export async function buildChecks(pool, month) {
   const q = (text, params = [month]) => pool.query(text, params).then(r => r.rows);
   const [subs, rows, members, checks, reasons, mails, taxes, info, files] = await Promise.all([
-    q(`SELECT s.*, f.name FROM logi_submissions s JOIN forwarders f ON f.id = s.forwarder_id WHERE s.month = $1 ORDER BY f.name`),
+    q(`SELECT s.*, f.name FROM logi_submissions s JOIN logi_vendors f ON f.id = s.forwarder_id WHERE s.month = $1 ORDER BY f.name`),
     q('SELECT r.* FROM logi_rows r JOIN logi_submissions s ON s.id = r.submission_id WHERE s.month = $1 ORDER BY r.position'),
     q(`SELECT m.id, m.name, m.email, c.country FROM logi_members m JOIN logi_member_countries c ON c.member_id = m.id
        WHERE m.active AND c.from_month <= $1 AND (c.to_month IS NULL OR c.to_month >= $1) ORDER BY m.id`),
@@ -319,14 +322,15 @@ export function registerExtra(router, { pool, authenticateToken }) {
 
   const isManager = req => req.access.superAdmin || (req.user.role === 'admin' && !!req.access.perms.team?.includes('e'));
 
-  async function ensureAccount(email, role) {
+  async function ensureAccount(email, role, created) {
     const userRole = role === 'team' ? 'admin' : 'staff';
     const found = (await q('SELECT role FROM users WHERE LOWER(email) = $1', [email]))[0];
     if (!found) {
-      const hash = await bcrypt.hash(process.env.DEFAULT_INITIAL_PASSWORD || crypto.randomUUID(), 10);
-      await q('INSERT INTO users (email, password_hash, role, is_first_login) VALUES ($1,$2,$3,true)', [email, hash, userRole]);
-    } else if (found.role === 'forwarder') {
-      fail(400, `${email} 은 업체 계정입니다. 업체 정보에서 관리해 주세요.`);
+      const password = tempPassword();
+      await q('INSERT INTO users (email, password_hash, role, is_first_login) VALUES ($1,$2,$3,true)', [email, await bcrypt.hash(password, 10), userRole]);
+      created.push({ email, password });
+    } else if (found.role === 'forwarder' || found.role === VENDOR_ROLE) {
+      fail(400, `${email} 은 업체 계정입니다. 직원 계정으로 쓸 수 없습니다.`);
     } else if (found.role === 'staff' && userRole === 'admin') {
       await q('UPDATE users SET role = $2 WHERE LOWER(email) = $1', [email, userRole]);
     }
@@ -349,6 +353,7 @@ export function registerExtra(router, { pool, authenticateToken }) {
     const email = String(req.body.email || '').trim().toLowerCase();
     const sa = isManager(req);
     let memberId = Number(id) || null;
+    const created = [];
     if (countries && (!Array.isArray(countries) || countries.some(c => !ASSIGNABLE.includes(c)) || !isMonth(from))) fail(400, '담당 국가와 적용 월을 확인해 주세요.');
     if (sa) {
       if (!String(name || '').trim()) fail(400, '이름을 입력해 주세요.');
@@ -360,7 +365,7 @@ export function registerExtra(router, { pool, authenticateToken }) {
       const values = [name.trim(), email || null, role, clean && JSON.stringify(clean), active !== false];
       if (memberId) await q('UPDATE logi_members SET name=$1, email=$2, role=$3, perms=$4, active=$5 WHERE id=$6', [...values, memberId]);
       else memberId = (await q('INSERT INTO logi_members (name, email, role, perms, active) VALUES ($1,$2,$3,$4,$5) RETURNING id', values))[0].id;
-      if (email && active !== false) await ensureAccount(email, role);
+      if (email && active !== false) await ensureAccount(email, role, created);
       // 중지하면 내부 담당자 계정의 로그인을 막는다
       if (email && active === false) await q(`DELETE FROM users WHERE LOWER(email) = $1 AND role = 'staff'`, [email]);
     } else if (!memberId || !countries) {
@@ -368,13 +373,21 @@ export function registerExtra(router, { pool, authenticateToken }) {
     }
     if (countries) await setCountries(memberId, countries, from);
     await q('INSERT INTO logi_history (month, action, by_email, note) VALUES ($1,$2,$3,$4)', ['0000-00', 'team_change', req.user.email, `member ${memberId}`]);
-    res.json({ message: '저장했습니다.', id: memberId });
+    res.json({ message: '저장했습니다.', id: memberId, created });
+  });
+
+  router.post('/team/:id/reset-password', need('team', 'e'), async (req, res) => {
+    if (!isManager(req)) fail(403, '물류팀 담당자만 할 수 있습니다.');
+    const m = (await q('SELECT email, role FROM logi_members WHERE id = $1', [Number(req.params.id) || 0]))[0];
+    if (!m?.email) fail(404, '계정이 없습니다.');
+    // 관리자 계정은 입찰 화면도 쓰므로 여기서는 내부 담당자만
+    res.json(await resetPassword(pool, m.email.toLowerCase(), 'staff'));
   });
 
   // 초기값 붙여넣기: 이름 [탭] 이메일 [탭] 역할(내부/물류팀) [탭] 국가들(쉼표). 국가@2026-12 = 그 달부터, 국가~2026-11 = 그 달까지
   router.post('/team/import', need('team', 'e'), async (req, res) => {
     if (!isManager(req)) fail(403, '물류팀 담당자만 할 수 있습니다.');
-    const errors = [];
+    const errors = [], created = [];
     let count = 0;
     for (const line of String(req.body.text || '').split('\n').filter(l => l.trim())) {
       const [name, rawEmail = '', roleText = '', list = ''] = line.split('\t').map(s => s.trim());
@@ -390,43 +403,75 @@ export function registerExtra(router, { pool, authenticateToken }) {
         if (!ASSIGNABLE.includes(m[1])) { errors.push(`${name}: ${token}`); continue; }
         await q('INSERT INTO logi_member_countries VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING', [member.id, m[1], m[2] || '0000-00', m[3] || null]);
       }
-      if (email) await ensureAccount(email, role).catch(e => errors.push(`${name}: ${e.message}`));
+      if (email) await ensureAccount(email, role, created).catch(e => errors.push(`${name}: ${e.message}`));
       count++;
     }
-    res.json({ message: `${count}명을 반영했습니다.`, errors });
+    res.json({ message: `${count}명을 반영했습니다.`, errors, created });
   });
 
   // ── 업체 정보 ─────────────────────────────────
   router.get('/vendors', need('vendors'), async (req, res) => {
-    const [vendors, info, countries] = await Promise.all([
-      q('SELECT id, name, email FROM forwarders ORDER BY name'), q('SELECT * FROM logi_vendor_info'), q('SELECT * FROM logi_vendor_countries')
+    const [vendors, info, countries, users] = await Promise.all([
+      q('SELECT id, name, emails FROM logi_vendors ORDER BY name'), q('SELECT * FROM logi_vendor_info'), q('SELECT * FROM logi_vendor_countries'),
+      q('SELECT email, role, is_first_login FROM users WHERE role IN ($1, $2)', [VENDOR_ROLE, 'forwarder'])
     ]);
     res.json(vendors.map(v => {
       const i = info.find(x => x.forwarder_id === v.id);
       return {
-        id: v.id, name: v.name, email: v.email, type: i?.type || 'forwarder', taxEmails: i?.tax_emails || [], memo: i?.memo || '',
-        active: i?.active ?? true,
+        id: v.id, name: v.name, type: i?.type || 'forwarder', taxEmails: i?.tax_emails || [], memo: i?.memo || '', active: i?.active ?? true,
+        logins: v.emails.map(email => {
+          const u = users.find(x => x.email.toLowerCase() === email);
+          return { email, pending: !!u?.is_first_login, shared: u?.role === 'forwarder' };
+        }),
         countries: countries.filter(c => c.forwarder_id === v.id).map(c => c.country).sort((a, b) => COUNTRY_NAMES.indexOf(a) - COUNTRY_NAMES.indexOf(b))
       };
     }));
   });
 
-  router.put('/vendors/:id', need('vendors', 'e'), async (req, res) => {
+  async function saveVendor(req, vendorId, isNew) {
     const { type, memo, active } = req.body;
+    const name = String(req.body.name || '').trim().slice(0, 100);
+    const logins = cleanLoginEmails(req.body.loginEmails);
     const emails = (req.body.taxEmails || []).map(e => String(e).trim().toLowerCase()).filter(Boolean);
     const countries = [...new Set(req.body.countries || [])];
+    if (!name) fail(400, '업체 이름을 입력해 주세요.');
     if (!['forwarder', 'broker', 'other'].includes(type)) fail(400, '업체 유형을 선택해 주세요.');
     if (emails.length > 3 || emails.some(e => !EMAIL.test(e)) || new Set(emails).size !== emails.length) fail(400, '세금계산서 이메일은 형식에 맞게, 중복 없이 3개까지 입력해 주세요.');
     if (countries.some(c => !COUNTRY_NAMES.includes(c))) fail(400, '국가 목록에 없는 국가가 있습니다.');
-    if (!(await q('SELECT 1 FROM forwarders WHERE id = $1', [req.params.id])).length) fail(404, '업체가 없습니다.');
-    await q(`INSERT INTO logi_vendor_info (forwarder_id, type, tax_emails, memo, active) VALUES ($1,$2,$3,$4,$5)
-             ON CONFLICT (forwarder_id) DO UPDATE SET type=$2, tax_emails=$3, memo=$4, active=$5`,
-    [req.params.id, type, JSON.stringify(emails), String(memo || '').slice(0, 1000), active !== false]);
-    await q('DELETE FROM logi_vendor_countries WHERE forwarder_id = $1', [req.params.id]);
-    for (const c of countries) await q('INSERT INTO logi_vendor_countries VALUES ($1,$2)', [req.params.id, c]);
-    await q(`INSERT INTO logi_history (month, forwarder_id, action, by_email, note) VALUES ('0000-00',$1,'countries_set',$2,$3)`,
-      [req.params.id, req.user.email, `tax: ${emails.join(', ')}`]);
-    res.json({ message: '저장했습니다.' });
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      if ((await client.query('SELECT 1 FROM logi_vendors WHERE name = $1 AND id <> $2', [name, vendorId])).rowCount) fail(400, '같은 이름의 업체가 있습니다.');
+      if (isNew) await client.query('INSERT INTO logi_vendors (id, name) VALUES ($1, $2)', [vendorId, name]);
+      else if (!(await client.query('UPDATE logi_vendors SET name = $2 WHERE id = $1', [vendorId, name])).rowCount) fail(404, '업체가 없습니다.');
+      const created = await syncVendorAccounts(client, vendorId, type === 'other' ? [] : logins);
+      await client.query(`INSERT INTO logi_vendor_info (forwarder_id, type, tax_emails, memo, active) VALUES ($1,$2,$3,$4,$5)
+        ON CONFLICT (forwarder_id) DO UPDATE SET type=$2, tax_emails=$3, memo=$4, active=$5`,
+      [vendorId, type, JSON.stringify(emails), String(memo || '').slice(0, 1000), active !== false]);
+      await client.query('DELETE FROM logi_vendor_countries WHERE forwarder_id = $1', [vendorId]);
+      for (const c of countries) await client.query('INSERT INTO logi_vendor_countries VALUES ($1,$2)', [vendorId, c]);
+      await client.query(`INSERT INTO logi_history (month, forwarder_id, action, by_email, note) VALUES ('0000-00',$1,'countries_set',$2,$3)`,
+        [vendorId, req.user.email, `login: ${logins.join(', ')} / tax: ${emails.join(', ')}`]);
+      await client.query('COMMIT');
+      return created;
+    } catch (e) {
+      await client.query('ROLLBACK');
+      throw e;
+    } finally {
+      client.release();
+    }
+  }
+
+  router.post('/vendors', need('vendors', 'e'), async (req, res) => {
+    res.json({ message: '업체를 추가했습니다.', created: await saveVendor(req, crypto.randomUUID(), true) });
+  });
+  router.put('/vendors/:id', need('vendors', 'e'), async (req, res) => {
+    res.json({ message: '저장했습니다.', created: await saveVendor(req, req.params.id, false) });
+  });
+  router.post('/vendors/:id/reset-password', need('vendors', 'e'), async (req, res) => {
+    const email = String(req.body.email || '').toLowerCase();
+    if (!(await q('SELECT 1 FROM logi_vendors WHERE id = $1 AND emails ? $2', [req.params.id, email])).length) fail(404, '업체 계정이 아닙니다.');
+    res.json(await resetVendorPassword(pool, email));
   });
 
   // ── 기타 비용 ─────────────────────────────────
@@ -478,7 +523,7 @@ export function registerExtra(router, { pool, authenticateToken }) {
     const [sap, subs, amounts] = await Promise.all([
       q('SELECT month, data FROM logi_sap WHERE month BETWEEN $1 AND $2', [from, to]),
       q(`SELECT s.month, f.name AS vendor, r.country, r.sea_cost::float8 AS sea, r.air_cost::float8 AS air, r.sea_bl, r.air_bl
-         FROM logi_rows r JOIN logi_submissions s ON s.id = r.submission_id JOIN forwarders f ON f.id = s.forwarder_id
+         FROM logi_rows r JOIN logi_submissions s ON s.id = r.submission_id JOIN logi_vendors f ON f.id = s.forwarder_id
          WHERE s.status = 'submitted' AND s.month BETWEEN $1 AND $2`, [from, to]),
       q('SELECT country, month, amount::float8 AS amount FROM logi_export_amounts WHERE month BETWEEN $1 AND $2', [from, to])
     ]);
@@ -521,7 +566,7 @@ export function registerExtra(router, { pool, authenticateToken }) {
   });
 
   // ── 자료 관리: SAP 물류비, 패킹정보 ─────────────
-  const TABS = { sap: 'logi_sap', packing: 'logi_packing' };
+  const TABS = { sap: 'logi_sap', shipment: 'logi_shipment', packing: 'logi_packing' };
   const tabNeed = mode => (req, res, next) => {
     if (!TABS[req.params.tab]) return res.status(404).json({ error: '없는 탭입니다.' });
     return need(req.params.tab, mode)(req, res, next);
@@ -544,6 +589,16 @@ export function registerExtra(router, { pool, authenticateToken }) {
       const parsed = parseSap(await readTable(req.body, filename, SAP_COLUMNS));
       errors = parsed.errors;
       incoming = parsed.out.map(r => ({ id: [r.key, r.month], data: r.data }));
+    } else if (tab === 'shipment') {
+      const records = await readTable(req.body, filename, ['판매오더', '자재코드']);
+      incoming = [];
+      for (const { _line, ...data } of records) {
+        const order = String(data.판매오더 || '').trim(), item = String(data.자재코드 || '').trim();
+        if (!order && !item) continue; // 맨 아래 합계 줄
+        if (!order || !item) { errors.push(`${_line}행: 판매오더 또는 자재코드가 비어 있습니다`); continue; }
+        for (const [k, v] of Object.entries(data)) if (v instanceof Date) data[k] = v.toISOString().slice(0, 10);
+        incoming.push({ id: [`${order}|${item}`], data });
+      }
     } else {
       const records = await readTable(req.body, filename, ['물류코드', '팔레트당 수량']);
       incoming = [];
@@ -571,10 +626,9 @@ export function registerExtra(router, { pool, authenticateToken }) {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      for (const r of [...added, ...changed]) {
-        if (tab === 'sap') await client.query('INSERT INTO logi_sap VALUES ($1,$2,$3) ON CONFLICT (key, month) DO UPDATE SET data = $3', [...r.id, r.data]);
-        else await client.query('INSERT INTO logi_packing VALUES ($1,$2) ON CONFLICT (code) DO UPDATE SET data = $2', [...r.id, r.data]);
-      }
+      const batch = JSON.stringify([...added, ...changed].map(r => ({ key: r.id[0], month: r.id[1], code: r.id[0], data: r.data })));
+      if (tab === 'sap') await client.query('INSERT INTO logi_sap SELECT key, month, data FROM jsonb_to_recordset($1::jsonb) AS x(key text, month text, data jsonb) ON CONFLICT (key, month) DO UPDATE SET data = EXCLUDED.data', [batch]);
+      else await client.query(`INSERT INTO ${TABS[tab]} SELECT code, data FROM jsonb_to_recordset($1::jsonb) AS x(code text, data jsonb) ON CONFLICT (code) DO UPDATE SET data = EXCLUDED.data`, [batch]);
       const previous = [...added.map(r => ({ id: r.id, data: null })), ...changed.map(r => ({ id: r.id, data: existing.get(r.id.join('|')) }))];
       await client.query('INSERT INTO logi_uploads (tab, filename, by_email, added, changed, same, previous) VALUES ($1,$2,$3,$4,$5,$6,$7)',
         [tab, filename.slice(-200), req.user.email, added.length, changed.length, summary.same, JSON.stringify({ where, rows: previous })]);
@@ -595,7 +649,9 @@ export function registerExtra(router, { pool, authenticateToken }) {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      for (const r of last.previous.rows) {
+      const fresh = tab === 'sap' ? [] : last.previous.rows.filter(r => r.data === null).map(r => r.id[0]);
+      if (fresh.length) await client.query(`DELETE FROM ${TABS[tab]} WHERE code = ANY($1)`, [fresh]);
+      for (const r of last.previous.rows.filter(r => tab === 'sap' || r.data !== null)) {
         const where = tab === 'sap' ? 'key = $1 AND month = $2' : 'code = $1';
         if (r.data === null) await client.query(`DELETE FROM ${TABS[tab]} WHERE ${where}`, r.id);
         else await client.query(`UPDATE ${TABS[tab]} SET data = $${r.id.length + 1} WHERE ${where}`, [...r.id, r.data]);
@@ -614,7 +670,8 @@ export function registerExtra(router, { pool, authenticateToken }) {
   router.get('/data/:tab/export', tabNeed('v'), async (req, res) => {
     const table = TABS[req.params.tab];
     const rows = (await q(`SELECT data FROM ${table} ORDER BY ${table === 'logi_sap' ? 'month, key' : 'code'}`)).map(r => r.data);
-    const header = table === 'logi_sap' ? SAP_COLUMNS : [...new Set(rows.flatMap(Object.keys))];
+    const keys = [...new Set(rows.flatMap(Object.keys))];
+    const header = table === 'logi_sap' ? SAP_COLUMNS : table === 'logi_shipment' ? [...SHIPMENT_COLUMNS.filter(c => keys.includes(c)), ...keys.filter(c => !SHIPMENT_COLUMNS.includes(c))] : keys;
     await sendXlsx(res, `${req.params.tab}.xlsx`, [{ name: 'Sheet1', header, rows: rows.map(r => header.map(h => r[h])) }]);
   });
 }

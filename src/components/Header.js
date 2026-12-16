@@ -58,6 +58,8 @@ export function renderHeader(container) {
       // H3 수정: super_admin도 대시보드로 이동
       if (session?.role === 'admin' || session?.role === 'super_admin') navigate('#/dashboard');
       else if (session?.role === 'forwarder') navigate('#/rate-entry');
+      else if (session?.role === 'logi_vendor') navigate('#/logi-input');
+      else if (session?.role === 'staff') navigate('#/logi-checks');
       else navigate('#/login');
     });
   }

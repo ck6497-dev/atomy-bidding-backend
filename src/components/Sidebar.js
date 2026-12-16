@@ -25,7 +25,7 @@ export function renderSidebar(container) {
       { path: '#/forwarders', icon: '🏢', text: '포워더 관리' },
       { path: '#/bidding', icon: '📋', text: '입찰 관리' },
       { path: '#/logi-status', icon: '📦', text: '월 물류비' },
-      { path: '#/logi-vendors', icon: '🧾', text: '업체 정보(물류비)' },
+      { path: '#/logi-vendors', icon: '🚚', text: '물류비 업체 관리' },
       { path: '#/logi-data', icon: '🗂️', text: '자료 관리' },
       { path: '#/logi-team', icon: '👥', text: '팀원·담당 국가' }
     ];
@@ -37,9 +37,11 @@ export function renderSidebar(container) {
     menuItems = [{ path: '#/logi-checks', icon: '📦', text: '월 물류비' }];
   } else if (session.role === 'forwarder') {
     menuItems = [
-      { path: '#/rate-entry', icon: '📝', text: '운임 입력' },
-      { path: '#/logi-input', icon: '🚢', text: '월 물류비' }
+      { path: '#/rate-entry', icon: '📝', text: '운임 입력' }
     ];
+    if (session.logiVendor) menuItems.push({ path: '#/logi-input', icon: '🚢', text: '월 물류비' });
+  } else if (session.role === 'logi_vendor') {
+    menuItems = [{ path: '#/logi-input', icon: '🚢', text: '월 물류비' }];
   }
   
   const updateActiveState = () => {

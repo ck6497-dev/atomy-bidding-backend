@@ -45,6 +45,8 @@ document.addEventListener('DOMContentLoaded', () => {
       const session = getSession();
       // 내부 담당자는 월 물류비 화면만
       if (session?.role === 'staff' && requiredRole !== 'logi') return navigate('#/logi-checks');
+      // 물류비 업체는 본인 입력 화면만
+      if (session?.role === 'logi_vendor' && requiredRole !== 'logi-vendor') return navigate('#/logi-input');
       if (requiredRole === 'logi' && !isAdmin() && session?.role !== 'staff') return navigate(session ? '#/rate-entry' : '#/login');
       const hash = window.location.hash || '';
       const queryString = hash.includes('?') ? hash.split('?')[1] : '';
@@ -59,7 +61,7 @@ document.addEventListener('DOMContentLoaded', () => {
         return navigate(isAdmin() ? '#/dashboard' : '#/rate-entry');
       }
 
-      if (requiredRole === 'logi-vendor' && !isForwarder()) {
+      if (requiredRole === 'logi-vendor' && session?.role !== 'logi_vendor' && !session?.logiVendor) {
         return navigate(isAdmin() ? '#/logi-status' : '#/login');
       }
 
@@ -116,6 +118,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!window.location.hash || window.location.hash === '' || window.location.hash === '#/' || window.location.hash === '#/login') {
       if (isAdmin()) navigate('#/dashboard');
       else if (session.role === 'staff') navigate('#/logi-checks');
+      else if (session.role === 'logi_vendor') navigate('#/logi-input');
       else navigate('#/rate-entry');
     }
   }
