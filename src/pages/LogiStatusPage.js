@@ -1,7 +1,7 @@
 // 담당자용 제출 현황 + 내보내기
 import '../styles/logistics.css';
 import { logiGet, logiSend, logiDownload, esc, won, monthLabel } from '../logiApi.js';
-import { isSuperAdmin, sendEmailApi } from '../store.js';
+import { sendEmailApi } from '../store.js';
 import { showModal, closeModal } from '../components/Modal.js';
 import { showToast } from '../components/Toast.js';
 
@@ -29,7 +29,7 @@ export async function renderLogiStatusPage(container) {
     const s = data.summary;
     const list = targets();
     const others = data.vendors.filter(v => !list.includes(v));
-    const countryButton = v => isSuperAdmin() ? `<button class="btn btn-sm btn-secondary" data-countries="${esc(v.id)}">담당 국가</button>` : '';
+    const countryButton = v => `<button class="btn btn-sm btn-secondary" data-countries="${esc(v.id)}">담당 국가</button>`;
     container.innerHTML = `
       <div class="page-header">
         <h2>📦 ${monthLabel(month)} 물류비 제출 현황</h2>
@@ -73,7 +73,7 @@ export async function renderLogiStatusPage(container) {
           </table>
         </div>
       </div>
-      ${others.length && isSuperAdmin() ? `<div class="card logi-card">
+      ${others.length ? `<div class="card logi-card">
         <h3>담당 국가가 없는 업체 (이번 달 제출 대상 아님)</h3>
         <ul class="logi-files">${others.map(v => `<li><span>${esc(v.name)}</span>${countryButton(v)}</li>`).join('')}</ul>
       </div>` : ''}

@@ -3,6 +3,7 @@ import express from 'express';
 import ExcelJS from 'exceljs';
 import JSZip from 'jszip';
 import { COUNTRIES, COUNTRY_NAMES, REGION_OF, EXTRA_ROWS } from './master.js';
+import { defaultCountries } from './defaults.js';
 
 const TOLERANCE = 100;              // 인보이스 총액과의 허용 차이(원) - 임시 값
 const MAX_AMOUNT = 1e13;
@@ -62,7 +63,28 @@ export async function initLogisticsDB(pool) {
       at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
   `);
+  await seedDefaultCountries(pool);
   console.log('✅ 월 물류비 테이블 준비 완료');
+}
+
+// 업체마다 한 번만 기본 국가를 채운다. 사람이 지정하거나 비운 업체는 다시 건드리지 않는다.
+const markCountries = (db, forwarderId, by) => db.query(
+  "INSERT INTO logi_history (month, forwarder_id, action, by_email) VALUES ('0000-00', $1, 'countries_set', $2)", [forwarderId, by]);
+
+async function seedDefaultCountries(db) {
+  const vendors = (await db.query(`
+    SELECT f.id, f.name FROM forwarders f
+    WHERE NOT EXISTS (SELECT 1 FROM logi_vendor_countries c WHERE c.forwarder_id = f.id)
+      AND NOT EXISTS (SELECT 1 FROM logi_history h WHERE h.forwarder_id = f.id AND h.action = 'countries_set')
+  `)).rows;
+  for (const v of vendors) {
+    const countries = defaultCountries(v.name);
+    if (!countries.length) continue;
+    for (const c of countries) {
+      await db.query('INSERT INTO logi_vendor_countries (forwarder_id, country) VALUES ($1, $2) ON CONFLICT DO NOTHING', [v.id, c]);
+    }
+    await markCountries(db, v.id, 'auto');
+  }
 }
 
 class HttpError extends Error {
@@ -114,7 +136,7 @@ async function workbookFile(res, filename, header, rows) {
   sendFile(res, filename, XLSX, await wb.xlsx.writeBuffer());
 }
 
-export function createLogisticsRouter({ pool, authenticateToken, requireAdmin, requireSuperAdmin, findForwarderIdByEmail }) {
+export function createLogisticsRouter({ pool, authenticateToken, requireAdmin, findForwarderIdByEmail }) {
   const router = express.Router();
   router.use(authenticateToken);
 
@@ -342,6 +364,7 @@ export function createLogisticsRouter({ pool, authenticateToken, requireAdmin, r
 
   router.get('/admin/status/:month', requireAdmin, async (req, res) => {
     const month = checkMonth(req.params.month);
+    await seedDefaultCountries(pool); // 새로 등록한 업체도 채운다
     const { list, summary } = await monthOverview(month);
     const amounts = (await pool.query('SELECT country, amount FROM logi_export_amounts WHERE month = $1', [month])).rows;
     res.json({ vendors: list, summary, exportAmounts: Object.fromEntries(amounts.map(a => [a.country, Number(a.amount)])) });
@@ -359,7 +382,7 @@ export function createLogisticsRouter({ pool, authenticateToken, requireAdmin, r
     res.json({ message: '잠금을 해제했습니다.' });
   });
 
-  router.put('/admin/countries/:id', requireSuperAdmin, async (req, res) => {
+  router.put('/admin/countries/:id', requireAdmin, async (req, res) => {
     const countries = [...new Set(req.body.countries || [])];
     if (countries.some(c => !COUNTRY_NAMES.includes(c))) fail(400, '국가 목록에 없는 국가가 있습니다.');
     const client = await pool.connect();
@@ -367,6 +390,7 @@ export function createLogisticsRouter({ pool, authenticateToken, requireAdmin, r
       await client.query('BEGIN');
       await client.query('DELETE FROM logi_vendor_countries WHERE forwarder_id = $1', [req.params.id]);
       for (const c of countries) await client.query('INSERT INTO logi_vendor_countries (forwarder_id, country) VALUES ($1, $2)', [req.params.id, c]);
+      await markCountries(client, req.params.id, req.user.email);
       await client.query('COMMIT');
     } catch (e) {
       await client.query('ROLLBACK');

@@ -937,7 +937,7 @@ app.post('/api/rates/revoke', authenticateToken, requireSuperAdmin, async (req, 
 });
 
 // ─── 월 물류비 API ───────────────────────────────────────────────────────────
-app.use('/api/logi', createLogisticsRouter({ pool, authenticateToken, requireAdmin, requireSuperAdmin, findForwarderIdByEmail }));
+app.use('/api/logi', createLogisticsRouter({ pool, authenticateToken, requireAdmin, findForwarderIdByEmail }));
 
 // ─── 정적 파일 서빙 (Render 배포용) ──────────────────────────────────────────
 const __filename = fileURLToPath(import.meta.url);
