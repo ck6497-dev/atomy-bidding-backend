@@ -24,6 +24,7 @@
     "dotenv": "^17.4.2",
     "exceljs": "^4.4.0",
     "express": "^5.2.1",
+    "iconv-lite": "^0.7.3",
     "jsonwebtoken": "^9.0.3",
     "jszip": "^3.10.2",
     "pg": "^8.22.0"

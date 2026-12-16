@@ -9,15 +9,16 @@ export const WAREHOUSE_ROW = '부산항 물류센터';
 export const isReference = name => String(name).includes('과경'); // 판토스 과경: 참고 항목, 합계 제외
 export const hasWarehouseRow = name => /판토스|pantos/i.test(name) && !/과경|부산/.test(name);
 
-// 지난 달 (한국 시간 기준)
+// 지금 작업하는 달 (한국 시간 기준). 지난달 자료의 제출 마감(10일)까지는 지난달, 11일부터는 이번 달
 export function lastMonth() {
   const now = new Date(Date.now() + 9 * 3600 * 1000);
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1)).toISOString().slice(0, 7);
+  const back = now.getUTCDate() > 10 ? 0 : 1;
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - back, 1)).toISOString().slice(0, 7);
 }
 export const isMonth = m => /^\d{4}-(0[1-9]|1[0-2])$/.test(m || '');
 export function checkMonth(month) {
   if (!isMonth(month)) fail(400, '월 형식이 올바르지 않습니다.');
-  if (month > lastMonth()) fail(400, '지난 달까지만 선택할 수 있습니다.');
+  if (month > lastMonth()) fail(400, '아직 선택할 수 없는 달입니다. 이번 달은 11일부터 선택할 수 있습니다.');
   return month;
 }
 export function prevMonth(month) {
