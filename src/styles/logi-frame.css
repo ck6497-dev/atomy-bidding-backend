@@ -1,0 +1,15 @@
+/* 시안 공통 틀: 위쪽 바, 왼쪽 메뉴 (밝은 화면 기준, 다크 모드는 그대로) */
+.sidebar-badge { margin-left: auto; min-width: 20px; padding: 0 6px; border-radius: 10px; background: #a3231b; color: #fff; font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; }
+[data-theme="light"] .header { height: 52px; background: #fff; border-bottom: 1px solid #dde2ea; }
+@media (min-width: 769px) {
+  .app-layout { grid-template-columns: 200px 1fr; }
+  .app-layout .sidebar { width: 200px; }
+  .app-layout .main-content { margin-left: 200px; }
+  .app-layout .sidebar-item { gap: 8px; padding: 12px 16px; border-left-width: 4px; }
+  .app-layout .sidebar-footer { padding: 16px; }
+  [data-theme="light"] .app-layout .sidebar { top: 52px; height: calc(100vh - 52px); background: #fff; border-right: 1px solid #dde2ea; }
+  [data-theme="light"] .app-layout .main-content { margin-top: 52px; min-height: calc(100vh - 52px); background: #f4f6f9; }
+  [data-theme="light"] .app-layout .sidebar-item:hover { background: #f4f6f9; border-left-color: transparent; }
+  [data-theme="light"] .app-layout .sidebar-item.active { background: #e7eefc; color: #1f4aa8; border-left-color: #2457c5; }
+  [data-theme="light"] .app-layout .sidebar-item.active .sidebar-item-text { font-weight: 700; }
+}

@@ -22,7 +22,6 @@ export function renderHeader(container) {
   // H2 수정: super_admin도 관리자로 표시
   const isAdminRole = session?.role === 'admin' || session?.role === 'super_admin';
   const roleName = isAdminRole ? (session?.role === 'super_admin' ? '최고관리자' : '관리자') : (session?.forwarderName || '포워더');
-  const userName = isAdminRole ? roleName : (session?.forwarderName || '');
 
   const currentTheme = localStorage.getItem('theme') || 'light';
   const themeIcon = currentTheme === 'dark' ? '🌙' : '☀️';
@@ -38,7 +37,6 @@ export function renderHeader(container) {
       <div class="header-user">
         ${session ? `
           <span class="badge badge-active">${roleName}</span>
-          <span>${userName}</span>
         ` : ''}
         <button class="theme-toggle-btn" id="btn-theme-toggle" title="${themeLabel}" aria-label="${themeLabel}">
           <span class="theme-icon">${themeIcon}</span>

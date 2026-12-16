@@ -1,11 +1,11 @@
 // 담당자용 제출 현황 + 내보내기
 import '../styles/logistics.css';
-import { logiGet, logiSend, logiDownload, esc, won, monthLabel } from '../logiApi.js';
+import { logiGet, logiSend, logiUpload, logiDownload, esc, won, monthLabel } from '../logiApi.js';
 import { sendEmailApi } from '../store.js';
 import { showModal, closeModal } from '../components/Modal.js';
 import { showToast } from '../components/Toast.js';
 
-const STATUS = { submitted: ['badge-active', '제출 완료'], draft: ['badge-preparing', '작성 중'], none: ['badge-closed', '미제출'] };
+const STATUS = { submitted: '제출 완료', draft: '작성 중', none: '미제출' };
 
 export async function renderLogiStatusPage(container) {
   const meta = await logiGet('/meta');
@@ -30,59 +30,77 @@ export async function renderLogiStatusPage(container) {
     const list = targets();
     const others = data.vendors.filter(v => !list.includes(v));
     const countryButton = v => `<button class="btn btn-sm btn-secondary" data-countries="${esc(v.id)}">담당 국가</button>`;
+    const [y, m] = month.split('-').map(Number);
+    const due = new Date(Date.UTC(y, m, 10));
+    const pill = { submitted: 'green', draft: 'yellow', none: '' };
+    const sum = k => list.filter(v => v.verdict.code !== 'ref').reduce((t, v) => t + (v[k] || 0), 0);
+    const waiting = list.filter(v => v.status !== 'submitted').length;
+    const uploaded = list.filter(v => v.fileNames.length);
     container.innerHTML = `
-      <div class="page-header">
-        <h2>📦 ${monthLabel(month)} 물류비 제출 현황</h2>
-        <input type="month" id="logi-month" class="form-input logi-month" value="${month}" max="${meta.lastMonth}" aria-label="월 선택">
+      <div class="logi-title">
+        <h1>월 물류비 제출 현황</h1>
+        <input type="month" id="logi-month" class="form-input logi-auto" value="${month}" max="${meta.lastMonth}" aria-label="월 선택">
+        <span class="logi-note" style="margin:0">제출 마감 ${due.toISOString().slice(0, 10)} (${'일월화수목금토'[due.getUTCDay()]})</span>
       </div>
-      <div class="stats-grid">
-        ${[['제출 완료', s.submitted], ['작성 중', s.draft], ['미제출', s.none], ['확인 필요', s.check]]
-          .map(([label, value]) => `<div class="stat-card"><div class="label">${label}</div><div class="value">${value}</div></div>`).join('')}
+      <div class="logi-stats">
+        ${[['제출 완료', s.submitted, `/ ${list.length}곳`], ['작성 중', s.draft, '곳'], ['미제출', s.none, '곳'], ['확인 필요(합계와 인보이스 차이)', s.check, '곳']]
+          .map(([label, value, unit]) => `<div class="logi-card">${label}<b>${value} <small>${unit}</small></b></div>`).join('')}
       </div>
-      <div class="card logi-card">
-        <div class="logi-card-head">
-          <h3>업체별 현황</h3>
-          <div class="logi-actions">
-            <button class="btn btn-sm btn-primary" data-export="report">보고서용 엑셀</button>
-            <button class="btn btn-sm btn-secondary" data-export="summary">취합 엑셀</button>
-            <button class="btn btn-sm btn-secondary" data-export="erp">ERP 업로드 파일</button>
-            <button class="btn btn-sm btn-secondary" data-export="zip">인보이스 ZIP</button>
-            <button class="btn btn-sm btn-secondary" id="logi-remind">미제출 업체에 알림 메일</button>
-          </div>
-        </div>
+      <section class="logi-card">
+        <div class="logi-card-head"><h3>업체별 제출과 검증</h3><span class="logi-note" style="margin:0">국가별 입력 합계와 업로드된 인보이스 총액을 자동으로 맞춰 봅니다</span></div>
         <div class="logi-scroll">
-          <table class="data-table logi-table">
-            <thead><tr><th>업체</th><th>담당 국가</th><th>상태</th><th>입력 합계</th><th>인보이스 총액</th><th>차이</th><th>인보이스</th><th>검증</th><th>관리</th></tr></thead>
+          <table class="logi-table">
+            <thead><tr><th>업체</th><th>담당 국가</th><th>상태</th><th class="logi-right">입력 합계(원)</th><th class="logi-right">인보이스 총액(원)</th><th class="logi-right">차이</th><th>인보이스</th><th>검증</th><th>관리</th></tr></thead>
             <tbody>
               ${list.map(v => `<tr>
-                <th scope="row"><button class="logi-link" data-detail="${esc(v.id)}">${esc(v.name)}</button></th>
-                <td class="logi-wrap">${v.countries.map(esc).join(', ')}</td>
-                <td><span class="badge ${STATUS[v.status][0]}">${STATUS[v.status][1]}</span>${v.unlock_requested ? '<br><small class="logi-error">잠금 해제 요청</small>' : ''}</td>
-                <td class="logi-right">${v.status === 'none' ? '-' : won(v.sum)}</td>
-                <td class="logi-right">${won(v.invoice) || '-'}</td>
-                <td class="logi-right">${v.verdict.diff === null ? '-' : won(v.verdict.diff)}</td>
-                <td>${v.files ? `${v.files}개` : '없음'}</td>
-                <td class="${v.verdict.code === 'check' ? 'logi-error' : v.verdict.code === 'ok' ? 'logi-ok' : ''}">${v.verdict.label}</td>
-                <td class="logi-actions">
+                <td><button class="logi-link" data-detail="${esc(v.id)}">${esc(v.name)}</button></td>
+                <td>${v.countries.length > 3 ? `${v.countries.slice(0, 3).map(esc).join(', ')} 외 ${v.countries.length - 3}` : v.countries.map(esc).join(', ')}</td>
+                <td><span class="logi-pill ${pill[v.status]}">${STATUS[v.status]}</span>${v.unlock_requested ? '<br><small class="logi-error">잠금 해제 요청</small>' : ''}</td>
+                <td class="logi-right">${v.status === 'none' ? '–' : won(v.sum)}</td>
+                <td class="logi-right">${won(v.invoice) || '–'}</td>
+                <td class="logi-right">${v.verdict.diff === null ? '–' : won(v.verdict.diff)}</td>
+                <td class="logi-nowrap">${v.files ? '업로드됨' : '미업로드'}</td>
+                <td><span class="logi-pill ${{ ok: 'green', check: 'red', ref: 'blue' }[v.verdict.code] || ''}">${v.verdict.label}</span></td>
+                <td><span class="logi-actions">
                   ${v.status === 'submitted' ? `<button class="btn btn-sm btn-danger" data-unlock="${esc(v.id)}">잠금 해제</button>` : ''}
                   ${v.status !== 'none' ? `<button class="btn btn-sm btn-secondary" data-rewrite="${esc(v.id)}">재작성 요청</button>` : ''}
                   ${countryButton(v)}
-                </td>
+                </span></td>
               </tr>`).join('') || '<tr><td colspan="9">담당 국가가 지정된 업체가 없습니다.</td></tr>'}
             </tbody>
+            <tfoot><tr><th>합계</th><th></th><th></th><th class="logi-right">${won(sum('sum'))}</th><th class="logi-right">${won(sum('invoice'))}</th><th></th><th></th><th></th><th></th></tr></tfoot>
           </table>
         </div>
+      </section>
+      <div class="logi-half">
+        <section class="logi-card">
+          <h3>내보내기와 알림</h3>
+          <p><button class="btn btn-primary btn-block" data-export="summary">취합 파일 내보내기 (엑셀)</button></p>
+          <p><button class="btn btn-secondary btn-block" data-export="erp">ERP 업로드 파일 만들기</button></p>
+          <p><button class="btn btn-secondary btn-block" id="logi-remind">미제출 ${waiting}곳에 알림 메일 보내기</button></p>
+          <p><button class="logi-textbtn" data-export="report">대시보드용 RAW 내려받기 (수출금액 포함)</button></p>
+          <p class="logi-note">모든 업체가 제출되고 검증이 끝나면 사유 없이 내보낼 수 있습니다. 취합 파일은 지금 보고서 시트의 취합 형식과 같습니다.</p>
+        </section>
+        <section class="logi-card">
+          <h3>업로드된 인보이스 (업체별 폴더)</h3>
+          <p class="logi-note">${monthLabel(month)} 포워딩 /</p>
+          <ul class="logi-files">${uploaded.slice(0, 5).map(v => `<li>${esc(v.name)} / <span class="logi-sub">${v.fileNames.map(esc).join(', ')}</span></li>`).join('') || '<li class="logi-sub">올라온 인보이스가 없습니다.</li>'}
+            ${uploaded.length > 5 ? `<li class="logi-sub">외 ${uploaded.length - 5}곳</li>` : ''}</ul>
+          <p class="logi-right"><button class="btn btn-sm btn-secondary" data-export="zip">전체 폴더 내려받기 (ZIP)</button></p>
+        </section>
       </div>
-      ${others.length ? `<div class="card logi-card">
-        <h3>담당 국가가 없는 업체 (이번 달 제출 대상 아님)</h3>
-        <ul class="logi-files">${others.map(v => `<li><span>${esc(v.name)}</span>${countryButton(v)}</li>`).join('')}</ul>
-      </div>` : ''}
-      <div class="card logi-card">
-        <h3>국가별 수출금액(원) <small>업체에는 보이지 않습니다</small></h3>
-        <p class="logi-note">엑셀에서 "국가명 / 금액" 두 열을 복사해 아래에 붙여넣고 저장하세요.</p>
-        <textarea id="logi-amounts" class="form-input" rows="6" aria-label="국가별 수출금액">${Object.entries(data.exportAmounts).map(([c, a]) => `${c}\t${won(a)}`).join('\n')}</textarea>
+      <section class="logi-card">
+        <h3>국가별 수출금액(원) <small class="logi-note">업체에는 보이지 않습니다</small></h3>
+        <p class="logi-note">SAP에서 내려받은 물류비 파일을 그대로 올리면 수출금액이 채워집니다. 올린 자료는 자료 관리의 월별 SAP 물류비에도 저장됩니다.</p>
+        <label class="btn btn-sm btn-primary">SAP 파일 올리기<input type="file" id="logi-sap-file" accept=".xlsx,.csv" hidden></label>
+        <p class="logi-note">${data.sapCount ? `${monthLabel(month)}은 SAP 파일에서 ${data.sapCount}개 국가를 가져왔습니다. 가져온 국가는 아래에서 고쳐도 SAP 값이 쓰입니다.` : '파일이 없으면 "국가명 / 금액" 두 열을 아래에 붙여넣고 저장할 수도 있습니다.'}</p>
+        <textarea id="logi-amounts" class="form-input logi-wide" rows="6" aria-label="국가별 수출금액">${Object.entries(data.exportAmounts).map(([c, a]) => `${c}\t${won(a)}`).join('\n')}</textarea>
         <button class="btn btn-sm btn-primary" id="logi-save-amounts">수출금액 저장</button>
-      </div>`;
+      </section>
+      ${others.length ? `<section class="logi-card">
+        <h3>담당 국가가 없는 업체 (이번 달 제출 대상 아님)</h3>
+        <div class="logi-tags">${others.map(v => `<span class="logi-pill">${esc(v.name)} <button data-countries="${esc(v.id)}">담당 국가</button></span>`).join('')}</div>
+      </section>` : ''}`;
     bind();
   }
 
@@ -155,6 +173,23 @@ export async function renderLogiStatusPage(container) {
     each('rewrite', id => sendMails([find(id)], `[애터미] ${monthLabel(month)} 물류비 재작성 요청`, `${monthLabel(month)} 물류비 입력 내용을 확인하고 다시 작성해 주세요.`));
     container.querySelector('#logi-remind').addEventListener('click', () =>
       sendMails(targets().filter(v => v.status !== 'submitted'), `[애터미] ${monthLabel(month)} 물류비 제출 요청`, `${monthLabel(month)} 물류비와 인보이스를 제출해 주세요.`));
+    container.querySelector('#logi-sap-file').addEventListener('change', async e => {
+      const file = e.target.files[0];
+      e.target.value = '';
+      if (!file) return;
+      const url = extra => `/data/sap/upload?name=${encodeURIComponent(file.name)}${extra}`;
+      await run(async () => {
+        const p = await logiUpload(url(''), file);
+        const months = p.months.map(monthLabel).join(', ');
+        const lines = [`파일의 달: ${months || '없음'}`, `새 행 ${p.added} · 바뀌는 행 ${p.changed} · 같은 행 ${p.same} · 오류 ${p.errorCount}`, ...p.errors.slice(0, 5)];
+        if (p.oldOverwrite) lines.push('주의: 오래된 달의 값을 덮어씁니다.');
+        if (!confirm(`${lines.join('\n')}\n\n반영할까요?`)) return;
+        await logiUpload(url(`&apply=1${p.oldOverwrite ? '&old=1' : ''}`), file);
+        if (p.months.length && !p.months.includes(month)) month = p.months.at(-1) <= meta.lastMonth ? p.months.at(-1) : month;
+        showToast('반영했습니다.', 'success');
+        await load();
+      });
+    });
     container.querySelector('#logi-save-amounts').addEventListener('click', async () => {
       const amounts = Object.fromEntries(meta.countries.map(c => [c, ''])); // 지운 줄은 삭제
       const bad = [];
