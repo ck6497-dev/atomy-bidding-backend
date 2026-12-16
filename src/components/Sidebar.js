@@ -39,6 +39,7 @@ export function renderSidebar(container) {
     menuItems = [
       { path: '#/rate-entry', icon: '📝', text: '운임 입력' }
     ];
+    if (session.logiVendor) menuItems.push({ path: '#/logi-input', icon: '🚢', text: '월 물류비' });
   } else if (session.role === 'logi_vendor') {
     menuItems = [{ path: '#/logi-input', icon: '🚢', text: '월 물류비' }];
   }

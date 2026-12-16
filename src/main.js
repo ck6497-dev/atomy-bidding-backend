@@ -45,12 +45,8 @@ document.addEventListener('DOMContentLoaded', () => {
       const session = getSession();
       // 내부 담당자는 월 물류비 화면만
       if (session?.role === 'staff' && requiredRole !== 'logi') return navigate('#/logi-checks');
-      // 물류비 업체는 본인 입력 화면만. 입찰 링크를 열면 입찰 계정으로 다시 로그인
-      if (session?.role === 'logi_vendor' && requiredRole !== 'logi-vendor') {
-        if (requiredRole !== 'forwarder') return navigate('#/logi-input');
-        clearSession();
-        return navigate('#/login');
-      }
+      // 물류비 업체는 본인 입력 화면만
+      if (session?.role === 'logi_vendor' && requiredRole !== 'logi-vendor') return navigate('#/logi-input');
       if (requiredRole === 'logi' && !isAdmin() && session?.role !== 'staff') return navigate(session ? '#/rate-entry' : '#/login');
       const hash = window.location.hash || '';
       const queryString = hash.includes('?') ? hash.split('?')[1] : '';
@@ -65,10 +61,8 @@ document.addEventListener('DOMContentLoaded', () => {
         return navigate(isAdmin() ? '#/dashboard' : '#/rate-entry');
       }
 
-      if (requiredRole === 'logi-vendor' && session?.role !== 'logi_vendor') {
-        if (isAdmin()) return navigate('#/logi-status');
-        clearSession();
-        return navigate('#/logi-login');
+      if (requiredRole === 'logi-vendor' && session?.role !== 'logi_vendor' && !session?.logiVendor) {
+        return navigate(isAdmin() ? '#/logi-status' : '#/login');
       }
 
       if (requiredRole === 'forwarder') {
@@ -99,10 +93,6 @@ document.addEventListener('DOMContentLoaded', () => {
     renderLoginPage(mainContent);
   });
   
-  registerRoute('#/logi-login', () => {
-    renderLoginPage(renderAppLayout(), { logi: true });
-  });
-  
   registerRoute('#/dashboard', withLayout(renderDashboardPage, 'admin'));
   registerRoute('#/routes', withLayout(renderRoutesPage, 'admin'));
   registerRoute('#/forwarders', withLayout(renderForwardersPage, 'admin'));
@@ -119,8 +109,8 @@ document.addEventListener('DOMContentLoaded', () => {
   // Initial navigation
   const session = getSession();
   if (!session) {
-    if (!window.location.hash || ['#/login', '#/logi-login', '#/logi-input'].includes(window.location.hash)) {
-      // Stay on login (#/logi-input 은 물류비 로그인으로 보낸다)
+    if (!window.location.hash || window.location.hash === '#/login') {
+      // Stay on login
     } else {
       navigate('#/login');
     }

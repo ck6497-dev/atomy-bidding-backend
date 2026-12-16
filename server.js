@@ -169,7 +169,10 @@ async function initDB() {
       }
     }
     // 최초 로그인 대상 포워더 비밀번호 해시 일괄 갱신
-    await client.query("UPDATE users SET password_hash = $1 WHERE role = 'forwarder' AND is_first_login = true", [fwHash]);
+    // 물류비 업체로도 등록된 계정은 계정별 임시 비밀번호를 쓰므로 덮어쓰지 않는다
+    const hasVendors = (await client.query("SELECT to_regclass('logi_vendors') AS t")).rows[0].t;
+    const keep = hasVendors ? ' AND NOT EXISTS (SELECT 1 FROM logi_vendors v WHERE v.emails ? LOWER(TRIM(users.email)))' : '';
+    await client.query("UPDATE users SET password_hash = $1 WHERE role = 'forwarder' AND is_first_login = true" + keep, [fwHash]);
 
     // 다른 테이블 유지
     await client.query(`
@@ -274,6 +277,10 @@ async function findForwarderIdByEmail(clientOrPool, email) {
   return null;
 }
 
+// 지우려는 입찰 계정이 물류비 업체이기도 하면 물류비 계정으로 남긴다
+const keepForLogistics = (client, email) => client.query(
+  "UPDATE users SET role = 'logi_vendor' WHERE LOWER(TRIM(email)) = LOWER(TRIM($1)) AND role = 'forwarder' AND EXISTS (SELECT 1 FROM logi_vendors v WHERE v.emails ? LOWER(TRIM($1)))", [email]);
+
 // ─── AUTH API ────────────────────────────────────────────────────────────────
 // 로그인 (Rate Limiting 적용 및 이메일/비밀번호 trim 처리)
 app.post('/api/login', rateLimitLogin, async (req, res) => {
@@ -294,6 +301,10 @@ app.post('/api/login', rateLimitLogin, async (req, res) => {
     }
 
     const user = result.rows[0];
+    if (user.role === 'logi_vendor' && await findForwarderIdByEmail(pool, user.email)) {
+      await pool.query("UPDATE users SET role = 'forwarder' WHERE id = $1", [user.id]);
+      user.role = 'forwarder';
+    }
     console.log(`[LOGIN USER FOUND] id: ${user.id}, role: ${user.role}, is_first_login: ${user.is_first_login}`);
     
     const validPassword = await bcrypt.compare(cleanPassword, user.password_hash);
@@ -321,6 +332,12 @@ app.post('/api/login', rateLimitLogin, async (req, res) => {
         userInfo.forwarderId = fw.id;
         userInfo.forwarderName = fw.name;
       }
+      userInfo.logiVendor = !!await findVendorByEmail(pool, user.email);
+    }
+    if (user.role === 'logi_vendor') {
+      const vendor = await findVendorByEmail(pool, user.email);
+      if (!vendor) return res.status(401).json({ error: '사용이 중지된 계정입니다. 담당자에게 문의해 주세요.' });
+      userInfo.forwarderName = vendor.name;
     }
     res.json({ token, user: userInfo });
   } catch (error) {
@@ -377,54 +394,14 @@ app.post('/api/set-password', rateLimitLogin, async (req, res) => {
         userInfo.forwarderName = fw.name;
       }
     }
+    if (user.role === 'forwarder') {
+      if (await findForwarderIdByEmail(pool, user.email)) userInfo.logiVendor = !!await findVendorByEmail(pool, user.email);
+      else if (await findVendorByEmail(pool, user.email)) userInfo.logiVendor = true;
+    }
+    if (user.role === 'logi_vendor') userInfo.forwarderName = (await findVendorByEmail(pool, user.email))?.name;
     res.json({ message: '비밀번호가 성공적으로 설정되었습니다.', token, user: userInfo });
   } catch (error) {
     res.status(500).json({ error: error.message });
-  }
-});
-
-// ─── 월 물류비 업체 로그인 (입찰 계정과 분리: logi_vendor_accounts) ─────────
-async function logiVendorAccount(req, res, password) {
-  const email = String(req.body.email || '').trim().toLowerCase();
-  const account = (await pool.query('SELECT * FROM logi_vendor_accounts WHERE email = $1', [email])).rows[0];
-  const vendor = account && await findVendorByEmail(pool, email);
-  if (!vendor || !await bcrypt.compare(String(password || '').trim(), account.password_hash)) {
-    req.recordFailedLogin?.();
-    res.status(401).json({ error: '계정 또는 비밀번호가 일치하지 않습니다.' });
-    return null;
-  }
-  return { email, account, vendor };
-}
-function logiVendorSession({ email, vendor }) {
-  const token = jwt.sign({ email, role: 'logi_vendor' }, JWT_SECRET, { expiresIn: '12h' });
-  return { token, user: { email, role: 'logi_vendor', forwarderName: vendor.name } };
-}
-
-app.post('/api/logi-auth/login', rateLimitLogin, async (req, res) => {
-  try {
-    const found = await logiVendorAccount(req, res, req.body.password);
-    if (!found) return;
-    if (found.account.is_first_login) return res.json({ require_password_setup: true, email: found.email });
-    res.json(logiVendorSession(found));
-  } catch (error) {
-    console.error('물류비 로그인 에러:', error);
-    res.status(500).json({ error: '로그인 처리 중 오류가 발생했습니다.' });
-  }
-});
-
-app.post('/api/logi-auth/set-password', rateLimitLogin, async (req, res) => {
-  const newPassword = String(req.body.newPassword || '').trim();
-  if (newPassword.length < 8) return res.status(400).json({ error: '비밀번호는 최소 8자리 이상이어야 합니다.' });
-  if (newPassword === String(req.body.currentPassword || '').trim()) return res.status(400).json({ error: '임시 비밀번호와 다른 비밀번호를 입력해주세요.' });
-  try {
-    const found = await logiVendorAccount(req, res, req.body.currentPassword);
-    if (!found) return;
-    if (!found.account.is_first_login) return res.status(403).json({ error: '이미 비밀번호가 설정된 계정입니다.' });
-    await pool.query('UPDATE logi_vendor_accounts SET password_hash = $1, is_first_login = false WHERE email = $2', [await bcrypt.hash(newPassword, 10), found.email]);
-    res.json(logiVendorSession(found));
-  } catch (error) {
-    console.error('물류비 비밀번호 설정 에러:', error);
-    res.status(500).json({ error: '비밀번호 설정 중 오류가 발생했습니다.' });
   }
 });
 
@@ -636,6 +613,7 @@ app.put('/api/forwarders/:id', authenticateToken, requireSuperAdmin, async (req,
     // 삭제된 이메일에 대해서만 users 삭제
     const removedEmails = oldEmails.filter(e => !newEmails.includes(e));
     for (const rem of removedEmails) {
+      await keepForLogistics(client, rem);
       await client.query('DELETE FROM users WHERE LOWER(TRIM(email)) = LOWER(TRIM($1)) AND role = $2', [rem, 'forwarder']);
     }
 
@@ -669,6 +647,7 @@ app.delete('/api/forwarders/:id', authenticateToken, requireSuperAdmin, async (r
       const emails = parseEmails(oldForwarder.rows[0].email);
       await client.query('DELETE FROM forwarders WHERE id = $1', [id]);
       for (const em of emails) {
+        await keepForLogistics(client, em);
         await client.query('DELETE FROM users WHERE email = $1 AND role = $2', [em, 'forwarder']);
       }
     }

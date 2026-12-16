@@ -18,9 +18,6 @@ export async function initVendorDB(db) {
     CREATE TABLE IF NOT EXISTS logi_vendors (
       id VARCHAR(50) PRIMARY KEY, name VARCHAR(100) NOT NULL UNIQUE, emails JSONB NOT NULL DEFAULT '[]'
     );
-    CREATE TABLE IF NOT EXISTS logi_vendor_accounts (
-      email VARCHAR(200) PRIMARY KEY, password_hash VARCHAR(200) NOT NULL, is_first_login BOOLEAN NOT NULL DEFAULT TRUE
-    );
     CREATE TABLE IF NOT EXISTS logi_settings (key VARCHAR(30) PRIMARY KEY, value JSONB NOT NULL);
   `);
   const seeded = await db.query("INSERT INTO logi_settings VALUES ('vendors_seeded', 'true') ON CONFLICT DO NOTHING RETURNING key");
@@ -58,22 +55,29 @@ export async function syncVendorAccounts(db, vendorId, emails) {
   for (const email of emails) {
     const used = (await db.query('SELECT 1 FROM logi_vendors WHERE id <> $1 AND emails ? $2', [vendorId, email])).rowCount;
     if (used) fail(400, `${email} 은 다른 업체에 등록되어 있습니다.`);
-    if ((await db.query('SELECT 1 FROM logi_vendor_accounts WHERE email = $1', [email])).rowCount) continue;
+    const user = (await db.query('SELECT role, is_first_login FROM users WHERE LOWER(TRIM(email)) = $1', [email])).rows[0];
+    if (user && ![VENDOR_ROLE, 'forwarder'].includes(user.role)) fail(400, `${email} 은 직원 계정입니다. 업체 로그인으로 쓸 수 없습니다.`);
+    // 입찰에서 이미 비밀번호를 정한 계정은 그대로 쓴다. 로그인 한 번으로 입찰과 물류비가 모두 보인다
+    if (user && (user.role === VENDOR_ROLE || !user.is_first_login || before.includes(email))) continue;
     const password = tempPassword();
-    await db.query('INSERT INTO logi_vendor_accounts (email, password_hash) VALUES ($1,$2)', [email, await bcrypt.hash(password, 10)]);
+    // 아직 첫 로그인 전인 입찰 계정은 공통 초기 비밀번호 대신 이 계정만의 임시 비밀번호로 바꾼다
+    if (user) await db.query('UPDATE users SET password_hash = $2 WHERE LOWER(TRIM(email)) = $1', [email, await bcrypt.hash(password, 10)]);
+    else await db.query('INSERT INTO users (email, password_hash, role, is_first_login) VALUES ($1,$2,$3,true)', [email, await bcrypt.hash(password, 10), VENDOR_ROLE]);
     created.push({ email, password });
   }
   for (const email of before.filter(e => !emails.includes(e))) {
-    await db.query('DELETE FROM logi_vendor_accounts WHERE email = $1', [email]);
+    await db.query('DELETE FROM users WHERE LOWER(TRIM(email)) = $1 AND role = $2', [email, VENDOR_ROLE]);
   }
   await db.query('UPDATE logi_vendors SET emails = $2 WHERE id = $1', [vendorId, JSON.stringify(emails)]);
   return created;
 }
 
+// 업체 계정의 임시 비밀번호 재발급. 이미 쓰고 있는 입찰 계정의 비밀번호는 여기서 바꾸지 않는다
 export async function resetVendorPassword(db, email) {
   const password = tempPassword();
-  const r = await db.query('UPDATE logi_vendor_accounts SET password_hash = $1, is_first_login = true WHERE email = $2', [await bcrypt.hash(password, 10), email]);
-  if (!r.rowCount) fail(404, '계정을 찾을 수 없습니다.');
+  const r = await db.query("UPDATE users SET password_hash = $1, is_first_login = true WHERE LOWER(TRIM(email)) = $2 AND (role = $3 OR (role = 'forwarder' AND is_first_login))",
+    [await bcrypt.hash(password, 10), email, VENDOR_ROLE]);
+  if (!r.rowCount) fail(400, '입찰에서 쓰는 계정이라 여기서 비밀번호를 바꿀 수 없습니다.');
   return { email, password };
 }
 

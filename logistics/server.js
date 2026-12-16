@@ -139,8 +139,13 @@ async function workbookFile(res, filename, header, rows) {
 export function createLogisticsRouter({ pool, authenticateToken }) {
   const router = express.Router();
   router.use(authenticateToken);
-  // 입찰 포워더 계정은 물류비에 들어올 수 없다
-  router.use((req, res, next) => (req.user.role === 'forwarder' ? res.status(403).json({ error: '권한이 없습니다.' }) : next()));
+  // 입찰 계정은 같은 이메일이 물류비 업체로 등록된 경우에만, 업체 입력 화면만 쓸 수 있다
+  router.use(async (req, res, next) => {
+    if (req.user.role !== 'forwarder') return next();
+    if (/^\/(meta$|my\/|files\/)/.test(req.path) && await findVendorByEmail(pool, req.user.email)) return next();
+    res.status(403).json({ error: '권한이 없습니다.' });
+  });
+  const isVendor = user => user.role === VENDOR_ROLE || user.role === 'forwarder';
 
   const can = (menu, mode = 'v') => async (req, res, next) => {
     const access = await getAccess(pool, req.user);
@@ -150,7 +155,7 @@ export function createLogisticsRouter({ pool, authenticateToken }) {
 
   // 업체 계정은 로그인 정보로만 업체를 정한다 (요청값은 믿지 않음)
   async function vendorOnly(req, res, next) {
-    if (req.user.role !== VENDOR_ROLE) return res.status(400).json({ error: '업체 계정 전용 화면입니다.' });
+    if (!isVendor(req.user)) return res.status(400).json({ error: '업체 계정 전용 화면입니다.' });
     req.vendor = await findVendorByEmail(pool, req.user.email);
     if (!req.vendor) return res.status(404).json({ error: '연결된 업체가 없습니다. 담당자에게 문의해 주세요.' });
     next();
@@ -296,7 +301,7 @@ export function createLogisticsRouter({ pool, authenticateToken }) {
     const file = (await pool.query(
       'SELECT f.filename, f.content, s.forwarder_id FROM logi_files f JOIN logi_submissions s ON s.id = f.submission_id WHERE f.id = $1',
       [Number(req.params.id) || 0])).rows[0];
-    if (file && req.user.role === VENDOR_ROLE) {
+    if (file && isVendor(req.user)) {
       const mine = await findVendorByEmail(pool, req.user.email);
       if (mine?.id !== file.forwarder_id) fail(404, '파일을 찾을 수 없습니다.');
     } else if (file) {
