@@ -6,7 +6,7 @@ import bcrypt from 'bcrypt';
 import { COUNTRIES, COUNTRY_NAMES, REGION_OF, EXTRA_ROWS } from './master.js';
 import {
   fail, checkMonth, isMonth, prevMonth, lastMonth, isReference, getAccess,
-  MENUS, DEFAULT_PERMS, BROKER_ROW, WAREHOUSE_ROW
+  MENUS, DEFAULT_PERMS, BROKER_ROW, WAREHOUSE_ROW, vendorOrder
 } from './common.js';
 import { cleanLoginEmails, syncVendorAccounts, resetPassword, resetVendorPassword, tempPassword, VENDOR_ROLE } from './vendors.js';
 
@@ -94,6 +94,8 @@ export async function buildChecks(pool, month) {
     q('SELECT * FROM logi_vendor_info', []),
     q('SELECT f.id, f.filename, f.submission_id FROM logi_files f JOIN logi_submissions s ON s.id = f.submission_id WHERE s.month = $1')
   ]);
+  const order = await vendorOrder(pool);
+  subs.sort((a, b) => order({ id: a.forwarder_id, name: a.name }, { id: b.forwarder_id, name: b.name }));
   const unassigned = new Set();
   const vendors = subs.map(s => {
     const mine = rows.filter(r => r.submission_id === s.id).map(r => ({
@@ -421,6 +423,9 @@ export function registerExtra(router, { pool, authenticateToken }) {
       q('SELECT id, name, emails FROM logi_vendors ORDER BY name'), q('SELECT * FROM logi_vendor_info'), q('SELECT * FROM logi_vendor_countries'),
       q('SELECT email, role, is_first_login FROM users WHERE role IN ($1, $2)', [VENDOR_ROLE, 'forwarder'])
     ]);
+    const order = await vendorOrder(pool);
+    const rank = v => ['forwarder', 'broker', 'other'].indexOf(info.find(x => x.forwarder_id === v.id)?.type || 'forwarder');
+    vendors.sort((a, b) => rank(a) - rank(b) || order(a, b));
     res.json(vendors.map(v => {
       const i = info.find(x => x.forwarder_id === v.id);
       return {
@@ -556,7 +561,7 @@ export function registerExtra(router, { pool, authenticateToken }) {
       const g = byVendor[`${r.month}|${r.vendor}`] ||= { 월: r.month, 업체: r.vendor, 해상: 0, AIR: 0, 합계: 0, '해상 B/L': 0, 'AIR B/L': 0 };
       g.해상 += r.sea || 0; g.AIR += r.air || 0; g.합계 += (r.sea || 0) + (r.air || 0); g['해상 B/L'] += r.sea_bl || 0; g['AIR B/L'] += r.air_bl || 0;
     }
-    return { raw, vendors: Object.values(byVendor).sort((a, b) => a.월.localeCompare(b.월) || a.업체.localeCompare(b.업체)) };
+    return { raw, vendors: Object.values(byVendor).sort((a, b) => a.월.localeCompare(b.월) || b.합계 - a.합계 || a.업체.localeCompare(b.업체, 'ko')) };
   }
   router.get('/history', need('history'), async (req, res) => res.json(await history(req.query.from, req.query.to)));
   router.get('/history/export', need('history'), async (req, res) => {
