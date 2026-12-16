@@ -31,7 +31,7 @@ export const MENUS = {
   extra: '기타 비용 입력', settings: '설정(메일 문구)', sap: '자료: 월별 SAP 물류비',
   shipment: '자료: 선적진행현황', packing: '자료: 팔레트 패킹정보', vendors: '업체 정보', team: '팀원 관리'
 };
-const TEAM = { checks: 've', confirm: 've', status: 've', history: 've', extra: 've', settings: 've', sap: 've', shipment: 've', packing: 've', vendors: 've', team: 'v' };
+const TEAM = { checks: 've', confirm: 've', status: 've', history: 've', extra: 've', settings: 've', sap: 've', shipment: 've', packing: 've', vendors: 've', team: 've' };
 const INTERNAL = { checks: 've', confirm: 'v', history: 'v' };
 export const DEFAULT_PERMS = { team: TEAM, internal: INTERNAL };
 

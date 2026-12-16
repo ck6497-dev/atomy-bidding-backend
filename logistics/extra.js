@@ -313,9 +313,11 @@ export function registerExtra(router, { pool, authenticateToken }) {
     const countries = await q('SELECT * FROM logi_member_countries WHERE to_month IS NULL OR to_month >= $1', [lastMonth()]);
     res.json({
       members: members.map(m => ({ ...m, countries: countries.filter(c => c.member_id === m.id) })),
-      defaults: DEFAULT_PERMS, superAdmin: req.access.superAdmin
+      defaults: DEFAULT_PERMS, canManage: isManager(req)
     });
   });
+
+  const isManager = req => req.access.superAdmin || (req.user.role === 'admin' && !!req.access.perms.team?.includes('e'));
 
   async function ensureAccount(email, role) {
     const userRole = role === 'team' ? 'admin' : 'staff';
@@ -325,7 +327,7 @@ export function registerExtra(router, { pool, authenticateToken }) {
       await q('INSERT INTO users (email, password_hash, role, is_first_login) VALUES ($1,$2,$3,true)', [email, hash, userRole]);
     } else if (found.role === 'forwarder') {
       fail(400, `${email} 은 업체 계정입니다. 업체 정보에서 관리해 주세요.`);
-    } else if (found.role !== 'super_admin' && found.role !== userRole) {
+    } else if (found.role === 'staff' && userRole === 'admin') {
       await q('UPDATE users SET role = $2 WHERE LOWER(email) = $1', [email, userRole]);
     }
   }
@@ -341,11 +343,11 @@ export function registerExtra(router, { pool, authenticateToken }) {
     }
   }
 
-  // 추가·수정. 최고관리자는 전부, 그 외 수정 권한자는 담당 국가만
+  // 추가·수정. 최고관리자와 물류팀 담당자는 전부, 그 외 수정 권한자는 담당 국가만
   router.put('/team', need('team'), async (req, res) => {
     const { id, name, role, perms, active, countries, from } = req.body;
     const email = String(req.body.email || '').trim().toLowerCase();
-    const sa = req.access.superAdmin;
+    const sa = isManager(req);
     let memberId = Number(id) || null;
     if (countries && (!Array.isArray(countries) || countries.some(c => !ASSIGNABLE.includes(c)) || !isMonth(from))) fail(400, '담당 국가와 적용 월을 확인해 주세요.');
     if (sa) {
@@ -362,7 +364,7 @@ export function registerExtra(router, { pool, authenticateToken }) {
       // 중지하면 내부 담당자 계정의 로그인을 막는다
       if (email && active === false) await q(`DELETE FROM users WHERE LOWER(email) = $1 AND role = 'staff'`, [email]);
     } else if (!memberId || !countries) {
-      fail(403, '팀원 추가와 권한 변경은 최고관리자만 할 수 있습니다.');
+      fail(403, '팀원 추가와 권한 변경은 물류팀 담당자만 할 수 있습니다.');
     }
     if (countries) await setCountries(memberId, countries, from);
     await q('INSERT INTO logi_history (month, action, by_email, note) VALUES ($1,$2,$3,$4)', ['0000-00', 'team_change', req.user.email, `member ${memberId}`]);
@@ -371,7 +373,7 @@ export function registerExtra(router, { pool, authenticateToken }) {
 
   // 초기값 붙여넣기: 이름 [탭] 이메일 [탭] 역할(내부/물류팀) [탭] 국가들(쉼표). 국가@2026-12 = 그 달부터, 국가~2026-11 = 그 달까지
   router.post('/team/import', need('team', 'e'), async (req, res) => {
-    if (!req.access.superAdmin) fail(403, '최고관리자만 할 수 있습니다.');
+    if (!isManager(req)) fail(403, '물류팀 담당자만 할 수 있습니다.');
     const errors = [];
     let count = 0;
     for (const line of String(req.body.text || '').split('\n').filter(l => l.trim())) {
