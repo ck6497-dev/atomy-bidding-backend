@@ -42,8 +42,8 @@ async function apiFetch(path, options = {}) {
 }
 
 // ─── Auth API ────────────────────────────────────────────────────────────────
-export async function loginApi(email, password) {
-  const res = await fetch(`${API_URL}/login`, {
+export async function loginApi(email, password, logi = false) {
+  const res = await fetch(`${API_URL}${logi ? '/logi-auth' : ''}/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email, password })
@@ -61,8 +61,8 @@ export async function loginApi(email, password) {
   return data;
 }
 
-export async function setPasswordApi(email, currentPassword, newPassword) {
-  const res = await fetch(`${API_URL}/set-password`, {
+export async function setPasswordApi(email, currentPassword, newPassword, logi = false) {
+  const res = await fetch(`${API_URL}${logi ? '/logi-auth' : ''}/set-password`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email, currentPassword, newPassword })

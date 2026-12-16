@@ -8,7 +8,7 @@ import {
   fail, checkMonth, isMonth, prevMonth, lastMonth, isReference, getAccess,
   MENUS, DEFAULT_PERMS, BROKER_ROW, WAREHOUSE_ROW
 } from './common.js';
-import { cleanLoginEmails, syncVendorAccounts, resetPassword, tempPassword, VENDOR_ROLE } from './vendors.js';
+import { cleanLoginEmails, syncVendorAccounts, resetPassword, resetVendorPassword, tempPassword } from './vendors.js';
 
 const ASSIGNABLE = [...COUNTRY_NAMES, BROKER_ROW, WAREHOUSE_ROW];
 const EMAIL = /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/;
@@ -23,7 +23,7 @@ const SHIPMENT_COLUMNS = ['선적상태', '판매처', '판매처명', '판매�
 export async function initExtraDB(pool) {
   await pool.query(`
     ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
-    ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('super_admin', 'admin', 'forwarder', 'staff', 'logi_vendor'));
+    ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('super_admin', 'admin', 'forwarder', 'staff'));
     CREATE TABLE IF NOT EXISTS logi_members (
       id SERIAL PRIMARY KEY, name VARCHAR(100) NOT NULL, email VARCHAR(200),
       role VARCHAR(20) NOT NULL DEFAULT 'internal', perms JSONB, active BOOLEAN NOT NULL DEFAULT TRUE
@@ -329,7 +329,7 @@ export function registerExtra(router, { pool, authenticateToken }) {
       const password = tempPassword();
       await q('INSERT INTO users (email, password_hash, role, is_first_login) VALUES ($1,$2,$3,true)', [email, await bcrypt.hash(password, 10), userRole]);
       created.push({ email, password });
-    } else if (found.role === 'forwarder' || found.role === VENDOR_ROLE) {
+    } else if (found.role === 'forwarder') {
       fail(400, `${email} 은 업체 계정입니다. 직원 계정으로 쓸 수 없습니다.`);
     } else if (found.role === 'staff' && userRole === 'admin') {
       await q('UPDATE users SET role = $2 WHERE LOWER(email) = $1', [email, userRole]);
@@ -413,13 +413,13 @@ export function registerExtra(router, { pool, authenticateToken }) {
   router.get('/vendors', need('vendors'), async (req, res) => {
     const [vendors, info, countries, users] = await Promise.all([
       q('SELECT id, name, emails FROM logi_vendors ORDER BY name'), q('SELECT * FROM logi_vendor_info'), q('SELECT * FROM logi_vendor_countries'),
-      q('SELECT email, is_first_login FROM users WHERE role = $1', [VENDOR_ROLE])
+      q('SELECT email, is_first_login FROM logi_vendor_accounts')
     ]);
     res.json(vendors.map(v => {
       const i = info.find(x => x.forwarder_id === v.id);
       return {
         id: v.id, name: v.name, type: i?.type || 'forwarder', taxEmails: i?.tax_emails || [], memo: i?.memo || '', active: i?.active ?? true,
-        logins: v.emails.map(email => ({ email, pending: !!users.find(u => u.email.toLowerCase() === email)?.is_first_login })),
+        logins: v.emails.map(email => ({ email, pending: !!users.find(u => u.email === email)?.is_first_login })),
         countries: countries.filter(c => c.forwarder_id === v.id).map(c => c.country).sort((a, b) => COUNTRY_NAMES.indexOf(a) - COUNTRY_NAMES.indexOf(b))
       };
     }));
@@ -468,7 +468,7 @@ export function registerExtra(router, { pool, authenticateToken }) {
   router.post('/vendors/:id/reset-password', need('vendors', 'e'), async (req, res) => {
     const email = String(req.body.email || '').toLowerCase();
     if (!(await q('SELECT 1 FROM logi_vendors WHERE id = $1 AND emails ? $2', [req.params.id, email])).length) fail(404, '업체 계정이 아닙니다.');
-    res.json(await resetPassword(pool, email, VENDOR_ROLE));
+    res.json(await resetVendorPassword(pool, email));
   });
 
   // ── 기타 비용 ─────────────────────────────────

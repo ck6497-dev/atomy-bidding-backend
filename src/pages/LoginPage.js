@@ -3,7 +3,7 @@ import { navigate } from '../router.js';
 
 const home = role => (role === 'logi_vendor' ? '#/logi-input' : role === 'staff' ? '#/logi-checks' : '#/rate-entry');
 
-export function renderLoginPage(container) {
+export function renderLoginPage(container, { logi = false } = {}) {
   let isSettingPassword = false;
   let currentEmail = '';
   let initialPassword = '';   // 비밀번호 첫 설정 때 서버가 본인 확인에 사용 (메모리에만 보관)
@@ -21,14 +21,14 @@ export function renderLoginPage(container) {
           <div class="text-center" style="margin-bottom: 2.5rem; text-align: center;">
             <div style="margin-bottom: 1rem; display: flex; align-items: center; justify-content: center; gap: 12px;">
               <img src="/atomy-logo.png" alt="Atomy" style="height: 48px; object-fit: contain;">
-              <span style="font-size: 2rem; font-weight: 700; color: var(--accent);">Atomy Bidding</span>
+              <span style="font-size: 2rem; font-weight: 700; color: var(--accent);">${logi ? '월 물류비' : 'Atomy Bidding'}</span>
             </div>
-            <p style="color: var(--text-secondary);">${isSettingPassword ? '최초 로그인 - 비밀번호 설정' : '애터미 해상 운임 비딩 시스템'}</p>
+            <p style="color: var(--text-secondary);">${isSettingPassword ? '최초 로그인 - 비밀번호 설정' : logi ? '애터미 월 물류비 입력 (업체 전용)' : '애터미 해상 운임 비딩 시스템'}</p>
           </div>
           
           ${initialEmail ? `
             <div style="background: rgba(0, 200, 255, 0.1); border: 1px solid var(--accent); padding: 0.75rem 1rem; border-radius: 0.5rem; margin-bottom: 1.5rem; text-align: center; font-size: 0.85rem; color: var(--accent);">
-              📧 <strong>${initialEmail}</strong> 계정으로 운임을 입력하려면 로그인하세요.
+              📧 <strong>${initialEmail}</strong> 계정으로 ${logi ? '물류비를' : '운임을'} 입력하려면 로그인하세요.
             </div>
           ` : ''}
 
@@ -75,7 +75,7 @@ export function renderLoginPage(container) {
           const email = container.querySelector('#email').value;
           const password = container.querySelector('#password').value;
           
-          const result = await loginApi(email, password);
+          const result = await loginApi(email, password, logi);
           
           if (result.error) {
             throw new Error(result.error);
@@ -112,11 +112,12 @@ export function renderLoginPage(container) {
           if (newPassword !== confirmPassword) {
             throw new Error('비밀번호가 일치하지 않습니다.');
           }
-          if (newPassword.length < 6) {
-            throw new Error('비밀번호는 최소 6자리 이상이어야 합니다.');
+          const min = logi ? 8 : 6;
+          if (newPassword.length < min) {
+            throw new Error(`비밀번호는 최소 ${min}자리 이상이어야 합니다.`);
           }
 
-          const result = await setPasswordApi(currentEmail, initialPassword, newPassword);
+          const result = await setPasswordApi(currentEmail, initialPassword, newPassword, logi);
           if (result.error) {
             throw new Error(result.error);
           }

@@ -12,9 +12,10 @@ const checked = body => [...body.querySelectorAll('input[name="country"]:checked
 function showAccounts(accounts) {
   if (!accounts?.length) return;
   const text = accounts.map(a => `${a.email}\t${a.password}`).join('\n');
+  const address = accounts[0].vendor ? `${location.origin}/#/logi-login` : location.origin;
   const body = showModal({
     title: '임시 비밀번호 (지금만 보입니다)',
-    content: `<p class="logi-note">각 담당자에게 본인 것만 전달해 주세요. 첫 로그인 때 새 비밀번호로 바꿉니다. 안내 메일은 자동으로 가지 않습니다.</p>
+    content: `<p><b>로그인 주소</b> ${esc(address)}</p><p class="logi-note">각 담당자에게 본인 것만 전달해 주세요. 첫 로그인 때 새 비밀번호로 바꿉니다. 안내 메일은 자동으로 가지 않습니다.</p>
       <textarea class="form-input logi-wide" rows="${Math.min(accounts.length + 1, 12)}" readonly>${esc(text)}</textarea>
       <div class="modal-footer"><button class="btn btn-primary" id="a-copy">복사</button></div>`
   });
@@ -31,7 +32,7 @@ export async function renderVendors(container, me) {
     const shown = list.filter(v => filter === 'all' || v.type === filter);
     container.innerHTML = `
       <div class="page-header"><h2>🚚 물류비 업체 관리</h2>${canEdit ? '<button class="btn btn-sm btn-primary" id="v-add">업체 추가</button>' : ''}</div>
-      <p class="logi-note">월 물류비 전용 목록입니다. 입찰의 포워더 관리와는 연결되지 않습니다. 업체는 로그인하면 자기 물류비 입력 화면만 봅니다.</p>
+      <p class="logi-note">월 물류비 전용 목록입니다. 입찰의 포워더 관리와는 연결되지 않습니다. 업체는 물류비 전용 주소(<b>${location.origin}/#/logi-login</b>)로 로그인하며 자기 입력 화면만 봅니다. 입찰과 같은 이메일을 써도 비밀번호는 따로입니다.</p>
       <div class="card logi-card">
         <div class="logi-actions">${[['all', '전체'], ...Object.entries(TYPES)].map(([k, l]) => `<button class="btn btn-sm ${filter === k ? 'btn-primary' : 'btn-secondary'}" data-filter="${k}">${l}</button>`).join('')}</div>
         <div class="logi-scroll"><table class="data-table logi-table">
@@ -68,7 +69,7 @@ export async function renderVendors(container, me) {
     body.querySelectorAll('[data-reset]').forEach(b => b.addEventListener('click', async () => {
       if (!confirm(`${b.dataset.reset} 의 비밀번호를 새로 만들까요?`)) return;
       let account;
-      if (await run(async () => { account = await logiSend('POST', `/vendors/${v.id}/reset-password`, { email: b.dataset.reset }); })) { closeModal(); await run(load); showAccounts([account]); }
+      if (await run(async () => { account = await logiSend('POST', `/vendors/${v.id}/reset-password`, { email: b.dataset.reset }); })) { closeModal(); await run(load); showAccounts([{ ...account, vendor: true }]); }
     }));
     body.querySelector('#v-save').addEventListener('click', async () => {
       const payload = {
@@ -78,7 +79,7 @@ export async function renderVendors(container, me) {
       };
       let result;
       if (await run(async () => { result = await logiSend(v.id ? 'PUT' : 'POST', v.id ? `/vendors/${v.id}` : '/vendors', payload); }, '저장했습니다.')) {
-        closeModal(); await run(load); showAccounts(result.created);
+        closeModal(); await run(load); showAccounts(result.created?.map(c => ({ ...c, vendor: true })));
       }
     });
   }

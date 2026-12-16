@@ -94,7 +94,7 @@ export async function renderLogiStatusPage(container) {
     await run(async () => {
       for (const v of receivers) {
         for (const to of v.email.split(/[\n,;]+/).map(e => e.trim()).filter(Boolean)) {
-          await sendEmailApi(to, subject, `<p>${esc(v.name)} 담당자님,</p><p>${body}</p><p><a href="${location.origin}/#/logi-input">물류비 입력 화면 열기</a></p>`, true);
+          await sendEmailApi(to, subject, `<p>${esc(v.name)} 담당자님,</p><p>${body}</p><p><a href="${location.origin}/#/logi-login">물류비 입력 화면 열기</a></p>`, true);
         }
       }
     }, '메일을 보냈습니다.');

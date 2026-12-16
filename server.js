@@ -322,11 +322,6 @@ app.post('/api/login', rateLimitLogin, async (req, res) => {
         userInfo.forwarderName = fw.name;
       }
     }
-    if (user.role === 'logi_vendor') {
-      const vendor = await findVendorByEmail(pool, user.email);
-      if (!vendor) return res.status(401).json({ error: '사용이 중지된 계정입니다. 담당자에게 문의해 주세요.' });
-      userInfo.forwarderName = vendor.name;
-    }
     res.json({ token, user: userInfo });
   } catch (error) {
     console.error('로그인 에러:', error);
@@ -382,10 +377,54 @@ app.post('/api/set-password', rateLimitLogin, async (req, res) => {
         userInfo.forwarderName = fw.name;
       }
     }
-    if (user.role === 'logi_vendor') userInfo.forwarderName = (await findVendorByEmail(pool, user.email))?.name;
     res.json({ message: '비밀번호가 성공적으로 설정되었습니다.', token, user: userInfo });
   } catch (error) {
     res.status(500).json({ error: error.message });
+  }
+});
+
+// ─── 월 물류비 업체 로그인 (입찰 계정과 분리: logi_vendor_accounts) ─────────
+async function logiVendorAccount(req, res, password) {
+  const email = String(req.body.email || '').trim().toLowerCase();
+  const account = (await pool.query('SELECT * FROM logi_vendor_accounts WHERE email = $1', [email])).rows[0];
+  const vendor = account && await findVendorByEmail(pool, email);
+  if (!vendor || !await bcrypt.compare(String(password || '').trim(), account.password_hash)) {
+    req.recordFailedLogin?.();
+    res.status(401).json({ error: '계정 또는 비밀번호가 일치하지 않습니다.' });
+    return null;
+  }
+  return { email, account, vendor };
+}
+function logiVendorSession({ email, vendor }) {
+  const token = jwt.sign({ email, role: 'logi_vendor' }, JWT_SECRET, { expiresIn: '12h' });
+  return { token, user: { email, role: 'logi_vendor', forwarderName: vendor.name } };
+}
+
+app.post('/api/logi-auth/login', rateLimitLogin, async (req, res) => {
+  try {
+    const found = await logiVendorAccount(req, res, req.body.password);
+    if (!found) return;
+    if (found.account.is_first_login) return res.json({ require_password_setup: true, email: found.email });
+    res.json(logiVendorSession(found));
+  } catch (error) {
+    console.error('물류비 로그인 에러:', error);
+    res.status(500).json({ error: '로그인 처리 중 오류가 발생했습니다.' });
+  }
+});
+
+app.post('/api/logi-auth/set-password', rateLimitLogin, async (req, res) => {
+  const newPassword = String(req.body.newPassword || '').trim();
+  if (newPassword.length < 8) return res.status(400).json({ error: '비밀번호는 최소 8자리 이상이어야 합니다.' });
+  if (newPassword === String(req.body.currentPassword || '').trim()) return res.status(400).json({ error: '임시 비밀번호와 다른 비밀번호를 입력해주세요.' });
+  try {
+    const found = await logiVendorAccount(req, res, req.body.currentPassword);
+    if (!found) return;
+    if (!found.account.is_first_login) return res.status(403).json({ error: '이미 비밀번호가 설정된 계정입니다.' });
+    await pool.query('UPDATE logi_vendor_accounts SET password_hash = $1, is_first_login = false WHERE email = $2', [await bcrypt.hash(newPassword, 10), found.email]);
+    res.json(logiVendorSession(found));
+  } catch (error) {
+    console.error('물류비 비밀번호 설정 에러:', error);
+    res.status(500).json({ error: '비밀번호 설정 중 오류가 발생했습니다.' });
   }
 });
 

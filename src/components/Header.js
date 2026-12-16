@@ -73,7 +73,7 @@ export function renderHeader(container) {
   if (logoutBtn) {
     logoutBtn.addEventListener('click', () => {
       clearSession();
-      navigate('#/login');
+      navigate(session?.role === 'logi_vendor' ? '#/logi-login' : '#/login');
     });
   }
 }

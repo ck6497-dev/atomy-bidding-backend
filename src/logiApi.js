@@ -1,12 +1,13 @@
-import { getToken, clearSession } from './store.js';
+import { getToken, getSession, clearSession } from './store.js';
 
 async function request(path, options = {}) {
   const headers = { Authorization: `Bearer ${getToken()}`, ...options.headers };
   const res = await fetch(`/api/logi${path}`, { ...options, headers });
   const denied = res.status === 403 && /토큰/.test((await res.clone().json().catch(() => ({}))).error || '');
   if (res.status === 401 || denied) {
+    const login = getSession()?.role === 'logi_vendor' ? '#/logi-login' : '#/login';
     clearSession();
-    window.location.hash = '#/login';
+    window.location.hash = login;
     throw new Error('인증이 만료되었습니다. 다시 로그인해주세요.');
   }
   if (!res.ok) {
