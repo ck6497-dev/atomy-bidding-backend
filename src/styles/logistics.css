@@ -44,3 +44,4 @@ input.logi-num { text-align: right; }
 .logi-sub { display: block; color: var(--text-secondary); }
 .logi-deadline { font-size: 13px; font-weight: 400; color: var(--text-secondary); }
 .logi-compact { font-size: 12px; }
+.logi-table .btn { white-space: nowrap; }

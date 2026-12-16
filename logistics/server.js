@@ -5,6 +5,7 @@ import JSZip from 'jszip';
 import { COUNTRIES, COUNTRY_NAMES, REGION_OF, EXTRA_ROWS } from './master.js';
 import { defaultCountries } from './defaults.js';
 import { initExtraDB, registerExtra, buildChecks } from './extra.js';
+import { initVendorDB, findVendorByEmail, VENDOR_ROLE } from './vendors.js';
 import { HttpError, fail, lastMonth, checkMonth, getAccess, isReference, hasWarehouseRow, BROKER_ROW, WAREHOUSE_ROW } from './common.js';
 
 const TOLERANCE = 100;              // 인보이스 총액과의 허용 차이(원) - 임시 값
@@ -76,6 +77,7 @@ export async function initLogisticsDB(pool) {
     );
   `);
   await initExtraDB(pool);
+  await initVendorDB(pool);
   await seedDefaultCountries(pool);
   console.log('✅ 월 물류비 테이블 준비 완료');
 }
@@ -86,7 +88,7 @@ const markCountries = (db, forwarderId, by) => db.query(
 
 async function seedDefaultCountries(db) {
   const vendors = (await db.query(`
-    SELECT f.id, f.name FROM forwarders f
+    SELECT f.id, f.name FROM logi_vendors f
     WHERE NOT EXISTS (SELECT 1 FROM logi_vendor_countries c WHERE c.forwarder_id = f.id)
       AND NOT EXISTS (SELECT 1 FROM logi_history h WHERE h.forwarder_id = f.id AND h.action = 'countries_set')
   `)).rows;
@@ -134,9 +136,11 @@ async function workbookFile(res, filename, header, rows) {
   sendFile(res, filename, XLSX, await wb.xlsx.writeBuffer());
 }
 
-export function createLogisticsRouter({ pool, authenticateToken, findForwarderIdByEmail }) {
+export function createLogisticsRouter({ pool, authenticateToken }) {
   const router = express.Router();
   router.use(authenticateToken);
+  // 입찰 포워더 계정은 물류비에 들어올 수 없다
+  router.use((req, res, next) => (req.user.role === 'forwarder' ? res.status(403).json({ error: '권한이 없습니다.' }) : next()));
 
   const can = (menu, mode = 'v') => async (req, res, next) => {
     const access = await getAccess(pool, req.user);
@@ -146,15 +150,15 @@ export function createLogisticsRouter({ pool, authenticateToken, findForwarderId
 
   // 업체 계정은 로그인 정보로만 업체를 정한다 (요청값은 믿지 않음)
   async function vendorOnly(req, res, next) {
-    if (req.user.role !== 'forwarder') return res.status(400).json({ error: '업체 계정 전용 화면입니다.' });
-    req.vendor = await findForwarderIdByEmail(pool, req.user.email);
+    if (req.user.role !== VENDOR_ROLE) return res.status(400).json({ error: '업체 계정 전용 화면입니다.' });
+    req.vendor = await findVendorByEmail(pool, req.user.email);
     if (!req.vendor) return res.status(404).json({ error: '연결된 업체가 없습니다. 담당자에게 문의해 주세요.' });
     next();
   }
 
   async function loadSubmission(db, forwarderId, month) {
     const s = (await db.query('SELECT * FROM logi_submissions WHERE forwarder_id = $1 AND month = $2', [forwarderId, month])).rows[0];
-    const vendor = (await db.query('SELECT name FROM forwarders WHERE id = $1', [forwarderId])).rows[0] || { name: '' };
+    const vendor = (await db.query('SELECT name FROM logi_vendors WHERE id = $1', [forwarderId])).rows[0] || { name: '' };
     const info = (await db.query('SELECT * FROM logi_vendor_info WHERE forwarder_id = $1', [forwarderId])).rows[0];
     const assigned = (await db.query('SELECT country FROM logi_vendor_countries WHERE forwarder_id = $1', [forwarderId])).rows.map(r => r.country);
     const countries = rowsFor(vendor, assigned, info);
@@ -292,8 +296,8 @@ export function createLogisticsRouter({ pool, authenticateToken, findForwarderId
     const file = (await pool.query(
       'SELECT f.filename, f.content, s.forwarder_id FROM logi_files f JOIN logi_submissions s ON s.id = f.submission_id WHERE f.id = $1',
       [Number(req.params.id) || 0])).rows[0];
-    if (file && req.user.role === 'forwarder') {
-      const mine = await findForwarderIdByEmail(pool, req.user.email);
+    if (file && req.user.role === VENDOR_ROLE) {
+      const mine = await findVendorByEmail(pool, req.user.email);
       if (mine?.id !== file.forwarder_id) fail(404, '파일을 찾을 수 없습니다.');
     } else if (file) {
       const access = await getAccess(pool, req.user);
@@ -344,7 +348,7 @@ export function createLogisticsRouter({ pool, authenticateToken, findForwarderId
   // ── 담당자 ────────────────────────────────────────────
   async function monthOverview(month) {
     const [vendors, assigned, subs, rows, files, infos] = await Promise.all([
-      pool.query('SELECT id, name, email FROM forwarders ORDER BY name'),
+      pool.query('SELECT id, name, emails FROM logi_vendors ORDER BY name'),
       pool.query('SELECT * FROM logi_vendor_countries'),
       pool.query('SELECT * FROM logi_submissions WHERE month = $1', [month]),
       pool.query('SELECT r.*, s.forwarder_id, s.status FROM logi_rows r JOIN logi_submissions s ON s.id = r.submission_id WHERE s.month = $1', [month]),
@@ -358,7 +362,7 @@ export function createLogisticsRouter({ pool, authenticateToken, findForwarderId
       const sum = mine.reduce((t, r) => t + Number(r.sea_cost || 0) + Number(r.air_cost || 0), 0);
       const invoice = num(s?.invoice_total);
       return {
-        id: v.id, name: v.name, email: v.email, countries,
+        id: v.id, name: v.name, email: v.emails.join(', '), countries,
         status: !s ? 'none' : s.status,
         unlock_requested: !!s?.unlock_requested,
         sum, invoice,

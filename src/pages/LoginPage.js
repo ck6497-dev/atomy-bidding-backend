@@ -1,6 +1,8 @@
 import { setSession, setToken, loginApi, setPasswordApi } from '../store.js';
 import { navigate } from '../router.js';
 
+const home = role => (role === 'logi_vendor' ? '#/logi-input' : role === 'staff' ? '#/logi-checks' : '#/rate-entry');
+
 export function renderLoginPage(container) {
   let isSettingPassword = false;
   let currentEmail = '';
@@ -9,7 +11,8 @@ export function renderLoginPage(container) {
   const hash = window.location.hash || '';
   const queryString = hash.includes('?') ? hash.split('?')[1] : '';
   const urlParams = new URLSearchParams(queryString);
-  const initialEmail = urlParams.get('email') || '';
+  // 주소창의 값은 그대로 화면에 넣지 않는다 (스크립트 삽입 방지)
+  const initialEmail = (urlParams.get('email') || '').replace(/[<>"'&]/g, '');
 
   const renderForm = () => {
     container.innerHTML = `
@@ -99,7 +102,7 @@ export function renderLoginPage(container) {
           if (result.user.role === 'admin' || result.user.role === 'super_admin') {
             navigate('#/dashboard');
           } else {
-            navigate('#/rate-entry');
+            navigate(home(result.user.role));
           }
         } else {
           // 비밀번호 설정
@@ -130,7 +133,7 @@ export function renderLoginPage(container) {
           if (result.user.role === 'admin' || result.user.role === 'super_admin') {
             navigate('#/dashboard');
           } else {
-            navigate('#/rate-entry');
+            navigate(home(result.user.role));
           }
         }
       } catch (err) {

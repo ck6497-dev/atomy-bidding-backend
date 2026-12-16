@@ -9,11 +9,13 @@ import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
 import { createLogisticsRouter, initLogisticsDB } from './logistics/server.js';
+import { findVendorByEmail } from './logistics/vendors.js';
 
 dotenv.config();
 
 const { Pool } = pg;
 const app = express();
+app.set('trust proxy', 1); // Render 뒤에서 접속자별로 로그인 시도 횟수를 센다
 const port = process.env.PORT || 3001;
 const JWT_SECRET = process.env.JWT_SECRET || crypto.randomBytes(32).toString('hex');
 
@@ -139,7 +141,7 @@ async function initDB() {
         [superAdminEmail.toLowerCase().trim(), hash]
       );
     }
-    console.log(`✅ 슈퍼 관리자 계정 비밀번호 초기화 완료 (이메일: ${superAdminEmail} / 초기 비밀번호: ${defaultPassword})`);
+    console.log(`✅ 슈퍼 관리자 계정 비밀번호 초기화 완료 (이메일: ${superAdminEmail})`);
 
     // 포워더 테이블 (users.id를 참조하도록 변경할 수도 있으나 기존 로직 유지를 위해 분리)
     await client.query(`
@@ -229,8 +231,8 @@ function authenticateToken(req, res, next) {
 
   jwt.verify(token, JWT_SECRET, (err, user) => {
     if (err) return res.status(403).json({ error: '유효하지 않은 토큰입니다.' });
-    // 내부 담당자(staff)는 월 물류비 기능만 사용할 수 있다
-    if (user.role === 'staff' && !req.originalUrl.startsWith('/api/logi')) return res.status(403).json({ error: '권한이 없습니다.' });
+    // 내부 담당자(staff)와 물류비 업체는 월 물류비 기능만 사용할 수 있다 (입찰 화면 차단)
+    if (['staff', 'logi_vendor'].includes(user.role) && !req.originalUrl.startsWith('/api/logi')) return res.status(403).json({ error: '권한이 없습니다.' });
     req.user = user;
     next();
   });
@@ -320,6 +322,11 @@ app.post('/api/login', rateLimitLogin, async (req, res) => {
         userInfo.forwarderName = fw.name;
       }
     }
+    if (user.role === 'logi_vendor') {
+      const vendor = await findVendorByEmail(pool, user.email);
+      if (!vendor) return res.status(401).json({ error: '사용이 중지된 계정입니다. 담당자에게 문의해 주세요.' });
+      userInfo.forwarderName = vendor.name;
+    }
     res.json({ token, user: userInfo });
   } catch (error) {
     console.error('로그인 에러:', error);
@@ -375,6 +382,7 @@ app.post('/api/set-password', rateLimitLogin, async (req, res) => {
         userInfo.forwarderName = fw.name;
       }
     }
+    if (user.role === 'logi_vendor') userInfo.forwarderName = (await findVendorByEmail(pool, user.email))?.name;
     res.json({ message: '비밀번호가 성공적으로 설정되었습니다.', token, user: userInfo });
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -445,7 +453,7 @@ app.get('/health', (req, res) => {
 });
 
 // ─── 이메일 발송 엔드포인트 (EmailJS 방식) ────────────────────────────────────
-app.post('/api/send-email', authenticateToken, async (req, res) => {
+app.post('/api/send-email', authenticateToken, requireAdmin, async (req, res) => {
   const { to, subject, html, skipCc } = req.body;
   if (!to || !subject || !html) return res.status(400).json({ error: '필수 필드가 누락되었습니다.' });
 
@@ -939,7 +947,7 @@ app.post('/api/rates/revoke', authenticateToken, requireSuperAdmin, async (req, 
 });
 
 // ─── 월 물류비 API ───────────────────────────────────────────────────────────
-app.use('/api/logi', createLogisticsRouter({ pool, authenticateToken, findForwarderIdByEmail }));
+app.use('/api/logi', createLogisticsRouter({ pool, authenticateToken }));
 
 // ─── 정적 파일 서빙 (Render 배포용) ──────────────────────────────────────────
 const __filename = fileURLToPath(import.meta.url);

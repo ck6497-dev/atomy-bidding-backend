@@ -4,7 +4,8 @@ import { run } from './index.js';
 
 const SAP = ['판매처', '판매처명', '국가', '국가명', '월', '수출금액', '해상포워딩 비용', '항공운송 비용', '포워딩 비용 합계', '해상BL 건수', 'AIR BL 건수', '물류비 비율'];
 const VENDOR = ['월', '업체', '해상', 'AIR', '합계', '해상 B/L', 'AIR B/L'];
-const TEXT = ['판매처', '판매처명', '국가', '국가명', '월', '업체', '물류코드', '제품명'];
+const SHIPMENT = ['선적상태', '판매처', '판매처명', '판매오더', '고객P/ONo.(차수)', '오더생성일', '최종선적일', 'ETD', 'ETA', '발주경과일', '자재코드', '고객자재', '자재명', '오더수량', '출고수량', '수출가', '수출통화', '구매오더단가', '구매통화', '공급업체', '미납수량', '단위', '납품요청일', '운송방법'];
+const TEXT = ['선적상태', '판매오더', '자재코드', '고객P/ONo.(차수)', '판매처', '판매처명', '국가', '국가명', '월', '업체', '물류코드', '제품명'];
 const cell = (col, v) => {
   if (v === null || v === undefined || v === '') return '<td></td>';
   return typeof v === 'number' && !TEXT.includes(col) ? `<td class="logi-right">${v.toLocaleString('en-US')}</td>` : `<td>${esc(v)}</td>`;
@@ -115,27 +116,21 @@ export async function renderExtra(container, me) {
 }
 
 export async function renderData(container, me) {
-  const TABS = [['sap', '① 월별 SAP 물류비', 'SAP 월별 물류비 올리기'], ['shipment', '② 선적진행현황', ''], ['packing', '③ 팔레트 패킹정보', '패킹정보 올리기']].filter(([k]) => me.perms[k]);
+  const TABS = [['sap', '① 월별 SAP 물류비', 'SAP 월별 물류비 올리기'], ['shipment', '② 선적진행현황', '선적진행현황 올리기'], ['packing', '③ 팔레트 패킹정보', '패킹정보 올리기']].filter(([k]) => me.perms[k]);
   let tab = TABS[0][0], data, preview = null, file = null, search = '';
   const load = async () => {
     preview = file = null;
-    data = tab === 'shipment' ? null : await logiGet(`/data/${tab}`);
+    data = await logiGet(`/data/${tab}`);
     render();
   };
 
   function render() {
     const head = `<div class="page-header"><h2>🗂️ 자료 관리</h2></div>
       <nav class="logi-tabs">${TABS.map(([k, l]) => `<a href="#" data-tab="${k}" class="${k === tab ? 'active' : ''}">${l}</a>`).join('')}</nav>`;
-    if (tab === 'shipment') {
-      container.innerHTML = `${head}<div class="card logi-card"><h3>선적진행현황</h3>
-        <p>SAP 파일의 열 구성과 "같은 행"을 가려내는 기준이 아직 정해지지 않았습니다. 요청서에 <b>샘플 파일을 보고 확정한 뒤 만들도록</b> 되어 있습니다.</p>
-        <p>SAP에서 내려받은 선적진행현황 엑셀(제목 줄과 몇 줄)을 주시면 이 탭과 "신규 제품 목록"을 만듭니다.</p></div>`;
-      bindTabs();
-      return;
-    }
     const rows = data.rows.filter(r => !search || Object.values(r).some(v => String(v ?? '').toLowerCase().includes(search.toLowerCase())));
-    const cols = tab === 'sap' ? SAP : [...new Set(['물류코드', '팔레트당수량', ...data.rows.flatMap(Object.keys)])];
+    const cols = tab === 'sap' ? SAP : tab === 'shipment' ? SHIPMENT.filter(c => !data.rows.length || data.rows.some(r => c in r)) : [...new Set(['물류코드', '팔레트당수량', ...data.rows.flatMap(Object.keys)])];
     container.innerHTML = `${head}
+      ${tab === 'shipment' ? '<p class="logi-note">SAP에서 내려받은 파일을 그대로 올리면 됩니다. 판매오더와 자재코드가 같은 건은 새 값으로 고치고, 없던 건은 추가합니다.</p>' : ''}
       <div class="card logi-card">
         <div class="logi-card-head">
           <span>${data.last ? `마지막으로 올린 자료: ${esc(data.last.filename)} · ${esc(data.last.by_email)} · ${new Date(data.last.at).toLocaleString('ko-KR')}` : '아직 올린 자료가 없습니다.'} · ${won(data.count)}행</span>
