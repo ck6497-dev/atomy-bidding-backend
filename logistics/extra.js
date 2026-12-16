@@ -208,6 +208,7 @@ function toMonth(v) {
 
 function parseSap(records) {
   const out = [], errors = [];
+  const byId = new Map();
   for (const r of records) {
     const get = name => r[name.replace(/\s/g, '')];
     const month = toMonth(get('월'));
@@ -219,7 +220,19 @@ function parseSap(records) {
       : nums['포워딩 비용 합계'] !== null && Math.abs(nums['포워딩 비용 합계'] - (nums['해상포워딩 비용'] || 0) - (nums['항공운송 비용'] || 0)) > 1 ? '합계가 해상+항공과 다릅니다' : null;
     if (why) { errors.push(`${r._line}행: ${why}`); continue; }
     const key = ['98', '99'].includes(code) ? `c:${code}` : seller || `c:${code}`;
-    out.push({ key, month, data: { 판매처: seller, 판매처명: String(get('판매처명') ?? ''), 국가: code, 국가명: String(get('국가명') ?? ''), 월: month, ...nums } });
+    const data = { 판매처: seller, 판매처명: String(get('판매처명') ?? ''), 국가: code, 국가명: String(get('국가명') ?? ''), 월: month, ...nums };
+    // 한 판매처가 같은 달에 두 줄이면(SAP 에서 영국처럼) 비용·건수는 더하고, 똑같이 반복된 수출금액은 한 번만 센다
+    const first = byId.get(`${key}|${month}`);
+    if (first) {
+      for (const c of ['해상포워딩 비용', '항공운송 비용', '포워딩 비용 합계', '해상BL 건수', 'AIR BL 건수']) {
+        if (data[c] !== null) first[c] = (first[c] || 0) + data[c];
+      }
+      if (data.수출금액 !== null && data.수출금액 !== first.수출금액) first.수출금액 = (first.수출금액 || 0) + data.수출금액;
+      first['물류비 비율'] = first.수출금액 ? Math.round(first['포워딩 비용 합계'] / first.수출금액 * 10000) / 100 : null;
+      continue;
+    }
+    byId.set(`${key}|${month}`, data);
+    out.push({ key, month, data });
   }
   return { out, errors };
 }

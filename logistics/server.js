@@ -7,6 +7,7 @@ import { defaultCountries } from './defaults.js';
 import { initExtraDB, registerExtra, buildChecks } from './extra.js';
 import { initVendorDB, findVendorByEmail, VENDOR_ROLE } from './vendors.js';
 import { HttpError, fail, lastMonth, checkMonth, getAccess, isReference, hasWarehouseRow, vendorOrder, BROKER_ROW, WAREHOUSE_ROW } from './common.js';
+import iconv from 'iconv-lite';
 
 const TOLERANCE = 100;              // 인보이스 총액과의 허용 차이(원) - 임시 값
 const MAX_AMOUNT = 1e13;
@@ -492,7 +493,8 @@ export function createLogisticsRouter({ pool, authenticateToken }) {
     if (type === 'erp') {
       const lines = [['판매처', '판매처명', '국가코드', '국가명', '해상금액', 'Air 금액']];
       all.forEach(c => lines.push([c.seller, c.sellerName, c.code, c.country, fmt(sums[c.country]?.sea_cost), fmt(sums[c.country]?.air_cost)]));
-      return sendFile(res, `ERP_${month}.XLS`, 'application/octet-stream', Buffer.from(lines.map(l => l.join('\t')).join('\r\n'), 'utf8'));
+      // ERP 는 한글 윈도 글자(CP949)의 탭 구분 파일을 읽는다. UTF-8 로 만들면 글자가 깨진다
+      return sendFile(res, `ERP_${month}.XLS`, 'application/octet-stream', iconv.encode(lines.map(l => l.join('\t') + '\r\n').join(''), 'cp949'));
     }
 
     if (type === 'summary') {
