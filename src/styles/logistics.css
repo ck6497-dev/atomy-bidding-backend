@@ -68,7 +68,7 @@ button.logi-pill.blue { border-color: #2457c5; }
 .logi-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 20px; align-items: start; }
 .logi-split.narrow { grid-template-columns: 300px minmax(0, 1fr); }
 @media (max-width: 1000px) { .logi-split, .logi-split.narrow { grid-template-columns: 1fr; } }
-.logi-three { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 20px; margin-bottom: 20px; }
+.logi-three { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 20px; margin-bottom: 20px; }
 .logi-three .logi-card { margin: 0; display: flex; flex-direction: column; align-items: stretch; gap: 8px; }
 .logi-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 20px; margin-bottom: 20px; }
 @media (max-width: 800px) { .logi-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

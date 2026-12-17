@@ -44,7 +44,7 @@ export async function renderLogiInputPage(container) {
         <div>
           <section class="logi-card">
             <div class="logi-card-head"><h3>1. 국가별 금액</h3><span class="logi-note" style="margin:0">부가세 포함 금액, 원 단위</span></div>
-            <p class="logi-note">담당 국가가 미리 나와 있습니다. 해당 없는 국가는 0으로 두세요. 국가는 목록에서 고르기 때문에 이름을 잘못 적을 일이 없습니다.</p>
+            <p class="logi-note">담당 국가가 미리 나와 있습니다. 해당 없는 국가는 비워 두면 0으로 저장됩니다. 국가는 목록에서 고르기 때문에 이름을 잘못 적을 일이 없습니다.</p>
             <div class="logi-guide"><b>엑셀처럼 입력</b><span>↓ 또는 Enter 아래 칸</span><span>→ ← 옆 칸</span><span>엑셀에서 복사해 붙여넣기 가능</span><span>숫자만 입력, 쉼표는 자동</span>
               <span class="logi-push"><button class="btn btn-sm btn-secondary" id="logi-template">엑셀 양식 내려받기</button>
               ${locked() ? '' : '<label class="btn btn-sm btn-secondary">엑셀 파일 올리기<input type="file" id="logi-excel" accept=".xlsx" hidden></label>'}</span>
@@ -109,9 +109,9 @@ export async function renderLogiInputPage(container) {
     const diff = data.invoice_total === null ? null : data.invoice_total - sum;
     const match = diff !== null && Math.abs(diff) <= meta.tolerance;
     const checks = [
-      ['국가별 금액 입력 완료', data.rows.length > 0 && data.rows.every(r => FIELDS.every(([f]) => r[f] !== null))],
-      ['인보이스 업로드 완료', data.files.length > 0],
-      ['합계와 총액 일치', match]
+      ['인보이스 업로드', data.files.length > 0],
+      ['금액을 입력한 국가 1곳 이상', data.rows.some(r => Number(r.sea_cost || 0) + Number(r.air_cost || 0) > 0)],
+      ['입력 합계와 인보이스 총액 일치', match]
     ];
     container.querySelector('#logi-check').innerHTML = `
       <div class="logi-line"><span>국가별 합계</span><b>${won(sum)}원</b></div>
