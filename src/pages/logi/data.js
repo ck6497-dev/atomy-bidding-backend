@@ -156,7 +156,7 @@ export async function renderData(container, me) {
     return `<section class="logi-card">
       <div class="logi-card-head"><h3>올리기 미리보기</h3><span class="logi-note" style="margin:0">${title(target)} · ${esc(file.name)}</span>
         <span class="logi-push logi-actions"><button class="btn btn-sm btn-primary" id="d-apply">반영</button><button class="btn btn-sm btn-secondary" id="d-cancel">취소</button></span></div>
-      <div class="logi-tags">${chip('green', `새 행 ${won(preview.added)}`)}${chip('yellow', `바뀌는 행 ${won(preview.changed)}`)}${chip('', `같은 행 ${won(preview.same)}`)}${chip('red', `오류 ${won(preview.errorCount)}`)}${chip('blue', `이번 파일에 없는 기존 행 ${won(preview.missing)} (삭제하지 않습니다)`)}</div>
+      <div class="logi-tags">${chip('green', `새 행 ${won(preview.added)}`)}${chip('yellow', `바뀌는 행 ${won(preview.changed)}`)}${chip('', `같은 행 ${won(preview.same)}`)}${chip('red', `오류 ${won(preview.errorCount)}`)}${preview.skipped ? chip('yellow', `이번 달 자료 ${won(preview.skipped)}행은 아직 진행 중이라 건너뜀`) : ''}${chip('blue', `이번 파일에 없는 기존 행 ${won(preview.missing)} (삭제하지 않습니다)`)}</div>
       ${preview.errors.length ? `<p class="logi-error">${preview.errors.map(esc).join('<br>')}<br><small>오류 행은 반영하지 않습니다.</small></p>` : ''}
       ${preview.sample.length ? `<table class="logi-table logi-compact"><thead><tr><th>행</th><th>바뀐 내용 (전 → 후)</th></tr></thead><tbody>${preview.sample.map(s => `<tr><td>${esc(s.key)}</td><td>${Object.keys(s.after).filter(k => String(s.before[k] ?? '') !== String(s.after[k] ?? '')).map(k => `${esc(k)}: ${esc(s.before[k])} → <b>${esc(s.after[k])}</b>`).join(', ')}</td></tr>`).join('')}</tbody></table>` : ''}
       ${preview.oldOverwrite ? '<label class="logi-error"><input type="checkbox" id="d-old"> 오래된 달을 덮어쓰는 것을 확인했습니다</label>' : ''}

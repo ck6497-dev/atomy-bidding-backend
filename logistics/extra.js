@@ -206,8 +206,12 @@ function toMonth(v) {
   return isMonth(out) ? out : null;
 }
 
+// 이번 달(한국 시간) 이후 자료는 아직 진행 중이라 SAP 에 수출금액만 있고 비용은 0이므로 읽지 않는다
+const thisMonthKst = () => new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 7);
+
 function parseSap(records) {
   const out = [], errors = [];
+  let skipped = 0;
   const byId = new Map();
   for (const r of records) {
     const get = name => r[name.replace(/\s/g, '')];
@@ -219,6 +223,7 @@ function parseSap(records) {
     const why = !month ? '월을 읽을 수 없습니다' : Object.values(nums).some(Number.isNaN) ? '숫자가 아닌 값이 있습니다'
       : nums['포워딩 비용 합계'] !== null && Math.abs(nums['포워딩 비용 합계'] - (nums['해상포워딩 비용'] || 0) - (nums['항공운송 비용'] || 0)) > 1 ? '합계가 해상+항공과 다릅니다' : null;
     if (why) { errors.push(`${r._line}행: ${why}`); continue; }
+    if (month >= thisMonthKst()) { skipped++; continue; }
     const key = ['98', '99'].includes(code) ? `c:${code}` : seller || `c:${code}`;
     const data = { 판매처: seller, 판매처명: String(get('판매처명') ?? ''), 국가: code, 국가명: String(get('국가명') ?? ''), 월: month, ...nums };
     // 한 판매처가 같은 달에 두 줄이면(SAP 에서 영국처럼) 비용·건수는 더하고, 똑같이 반복된 수출금액은 한 번만 센다
@@ -234,7 +239,7 @@ function parseSap(records) {
     byId.set(`${key}|${month}`, data);
     out.push({ key, month, data });
   }
-  return { out, errors };
+  return { out, errors, skipped };
 }
 
 export function registerExtra(router, { pool, authenticateToken }) {
@@ -663,10 +668,11 @@ export function registerExtra(router, { pool, authenticateToken }) {
     const { tab } = req.params;
     const filename = String(req.query.name || '');
     if (!req.body?.length) fail(400, '빈 파일입니다.');
-    let incoming, errors = [];
+    let incoming, errors = [], skipped = 0;
     if (tab === 'sap') {
       const parsed = parseSap(await readTable(req.body, filename, SAP_COLUMNS));
       errors = parsed.errors;
+      skipped = parsed.skipped;
       incoming = parsed.out.map(r => ({ id: [r.key, r.month], data: r.data }));
     } else if (tab === 'shipment') {
       const records = await readTable(req.body, filename, ['판매오더', '자재코드']);
@@ -695,7 +701,7 @@ export function registerExtra(router, { pool, authenticateToken }) {
     const same = (a, b) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
     const added = unique.filter(r => !existing.has(r.id.join('|')));
     const changed = unique.filter(r => existing.has(r.id.join('|')) && !same(existing.get(r.id.join('|')), r.data));
-    const summary = { added: added.length, changed: changed.length, same: unique.length - added.length - changed.length, errors: errors.slice(0, 50), errorCount: errors.length };
+    const summary = { added: added.length, changed: changed.length, same: unique.length - added.length - changed.length, errors: errors.slice(0, 50), errorCount: errors.length, skipped };
     const cutoff = prevMonth(prevMonth(lastMonth()));
     summary.oldOverwrite = tab === 'sap' && changed.some(r => r.id[1] < cutoff);
     if (tab === 'sap') summary.months = [...new Set(unique.map(r => r.id[1]))].sort();

@@ -215,7 +215,7 @@ export function createLogisticsRouter({ pool, authenticateToken }) {
       if (!ALL_ROWS.includes(country)) fail(400, `국가 목록에 없는 국가입니다: ${country}`);
       if (seen.has(country)) fail(400, `같은 국가가 두 번 입력되었습니다: ${country}`);
       seen.add(country);
-      return { country, ...Object.fromEntries(FIELDS.map(f => [f, toInt(r[f], country)])) };
+      return { country, ...Object.fromEntries(FIELDS.map(f => [f, toInt(r[f], country) ?? 0])) }; // 빈칸은 0
     });
   }
 
@@ -253,10 +253,10 @@ export function createLogisticsRouter({ pool, authenticateToken }) {
     const rows = parseRows(req.body.rows);
     const invoice = toInt(req.body.invoice_total, '인보이스 총액');
     await withDraft(req.vendor.id, month, async (db, s) => {
-      if (!rows.length) fail(400, '국가를 1개 이상 입력해 주세요.');
-      if (rows.some(r => FIELDS.some(f => r[f] === null)) || invoice === null) fail(400, '빈칸이 있습니다. 없으면 0을 입력해 주세요.');
+      if (invoice === null) fail(400, '인보이스 총액을 입력해 주세요.');
       const count = (await db.query('SELECT COUNT(*)::int AS n FROM logi_files WHERE submission_id = $1', [s.id])).rows[0].n;
       if (!count) fail(400, '인보이스 파일을 1개 이상 올려 주세요.');
+      if (!rows.some(r => r.sea_cost + r.air_cost > 0)) fail(400, '금액을 입력한 국가가 1곳 이상 있어야 합니다.');
       const sum = rows.reduce((t, r) => t + r.sea_cost + r.air_cost, 0);
       if (verdict(sum, invoice).code !== 'ok') fail(400, `입력 합계와 인보이스 총액이 ${(invoice - sum).toLocaleString('ko-KR')}원 다릅니다.`);
       await saveRows(db, s.id, rows, invoice);
