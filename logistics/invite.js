@@ -38,9 +38,11 @@ export const accountMail = (name, email, password) => ({
 <p>${password ? '처음 로그인하신 뒤 비밀번호를 바꿔 주세요. ' : ''}이 메일은 다른 분께 전달하지 말아 주세요.<br>감사합니다.</p>`
 });
 
-// 업체 하나에 보낸다. 로그인 계정이 없으면 세금계산서 수신 이메일(직원 계정 제외)로 만든다
-export async function inviteVendor({ pool, sendMail, vendorId, notice, sender, pause = 1100 }) {
+// 업체 하나에 공지(notice)·계정 안내(account)를 골라 보낸다. 로그인 계정이 없으면 세금계산서 수신 이메일(직원 계정 제외)로 보낸다.
+// 계정은 계정 안내를 보낼 때만 만들거나 바꾼다
+export async function inviteVendor({ pool, sendMail, vendorId, notice, account, sender, pause = 1100 }) {
   const fail = message => { throw Object.assign(new Error(message), { status: 400 }); };
+  if (!notice && !account) fail('보낼 메일을 골라 주세요.');
   const client = await pool.connect();
   let name, accounts = [];
   try {
@@ -54,11 +56,12 @@ export async function inviteVendor({ pool, sendMail, vendorId, notice, sender, p
       const staff = (await client.query('SELECT LOWER(TRIM(email)) AS email FROM users WHERE role NOT IN ($1, $2)', [VENDOR_ROLE, 'forwarder'])).rows.map(r => r.email);
       logins = (v.tax_emails || []).filter(e => !staff.includes(e));
       if (!logins.length) fail('보낼 수 있는 이메일이 없습니다. 로그인 계정에 업체 주소를 넣어 주세요.');
-      await client.query(`INSERT INTO logi_history (month, forwarder_id, action, by_email, note) VALUES ('0000-00',$1,'vendor_email',$2,$3)`,
+      if (account) await client.query(`INSERT INTO logi_history (month, forwarder_id, action, by_email, note) VALUES ('0000-00',$1,'vendor_email',$2,$3)`,
         [vendorId, sender, `로그인: (없음) → ${logins.join(', ')}`]);
     }
-    await syncVendorAccounts(client, vendorId, logins);
-    for (const email of logins) {
+    if (account) await syncVendorAccounts(client, vendorId, logins);
+    else accounts = logins.map(email => ({ email }));
+    for (const email of account ? logins : []) {
       // 아직 첫 로그인 전인 계정만 임시 비밀번호를 새로 만든다. 이미 쓰는 비밀번호는 건드리지 않는다
       const user = (await client.query('SELECT is_first_login FROM users WHERE LOWER(TRIM(email)) = $1', [email])).rows[0];
       accounts.push({ email, password: user?.is_first_login ? (await resetVendorPassword(client, email)).password : null });
@@ -75,7 +78,7 @@ export async function inviteVendor({ pool, sendMail, vendorId, notice, sender, p
   const wait = () => new Promise(r => setTimeout(r, pause)); // 메일 서비스의 초당 발송 제한
   for (const { email, password } of accounts) {
     try {
-      for (const mail of [...(notice ? [noticeMail(name)] : []), accountMail(name, email, password)]) {
+      for (const mail of [...(notice ? [noticeMail(name)] : []), ...(account ? [accountMail(name, email, password)] : [])]) {
         await sendMail(email, mail.subject, mail.html, sender);
         await wait();
       }
@@ -85,8 +88,8 @@ export async function inviteVendor({ pool, sendMail, vendorId, notice, sender, p
       failed.push(email);
     }
   }
-  if (sent.length) {
-    await pool.query("INSERT INTO logi_mail_log (month, forwarder_id, receivers, by_email, kind) VALUES ('0000-00',$1,$2,$3,'invite')", [vendorId, sent.join(', '), sender]);
+  for (const kind of sent.length ? [notice && 'notice', account && 'invite'].filter(Boolean) : []) {
+    await pool.query("INSERT INTO logi_mail_log (month, forwarder_id, receivers, by_email, kind) VALUES ('0000-00',$1,$2,$3,$4)", [vendorId, sent.join(', '), sender, kind]);
   }
   return { sent, failed };
 }

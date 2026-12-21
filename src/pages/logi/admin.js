@@ -62,7 +62,7 @@ export async function renderVendors(container, me) {
         ${d.id ? `<button class="btn ${d.active ? 'btn-danger' : 'btn-secondary'}" id="v-toggle">${d.active ? '사용 중지' : '다시 사용'}</button>` : ''}
         <span class="logi-note" style="margin:0">중지해도 지난 기록은 남습니다</span></div>` : ''}
       ${canEdit && d.id && d.active && d.type !== 'other' ? `<div class="logi-field"><button class="btn btn-secondary" id="v-invite">안내 메일 보내기</button>
-        <span class="logi-sub">${d.invited ? `보냄 ${esc(sentText(d.invited))}` : '아직 보내지 않았습니다'} · 저장된 주소로 보냅니다</span></div>` : ''}
+        <span class="logi-sub">${esc(sentInfo(d))}<br>저장된 주소로 보냅니다</span></div>` : ''}
       ${d.changes?.length ? `<div class="logi-field"><span class="logi-label">이메일 변경 이력</span>${d.changes.map(c => `<div class="logi-sub">${esc(sentText(c))}<br>${esc(c.note)}</div>`).join('')}</div>` : ''}
     </section>`;
   }
@@ -86,6 +86,8 @@ export async function renderVendors(container, me) {
     bind();
   }
 
+  const sentInfo = v => [['공지', v.noticed], ['계정 안내', v.invited]].map(([l, log]) => log ? `${l} 보냄 ${sentText(log)}` : `${l} 안 보냄`).join(' / ');
+
   // 보낼 업체를 고르고 내용을 확인한 뒤 한 곳씩 차례로 보낸다
   async function invite(vendors) {
     let mails;
@@ -95,31 +97,36 @@ export async function renderVendors(container, me) {
     const body = showModal({
       title: '업체 안내 메일 보내기',
       content: `<p class="logi-note">업체마다 따로 보내며, 담당자 주소마다 자기 계정만 적혀 갑니다. 임시 비밀번호는 화면에 보이지 않습니다. 이미 비밀번호를 정한 계정은 바뀌지 않습니다.</p>
-        <div style="max-height:220px;overflow:auto">${targets.map(v => `<label class="logi-line" style="justify-content:flex-start;gap:8px"><input type="checkbox" data-to="${esc(v.id)}" ${to(v) ? (v.invited && targets.length > 1 ? '' : 'checked') : 'disabled'}>
-          <span><b>${esc(v.name)}</b> <span class="logi-sub">${esc(to(v)) || '이메일 없음'}${v.invited ? ` · 보냄 ${esc(sentText(v.invited))}` : ''}</span></span></label>`).join('')}</div>
-        <p><label><input type="checkbox" id="i-notice" ${targets.length === 1 && targets[0].invited ? '' : 'checked'}> 공지 메일(사용 방법)도 함께 보내기</label></p>
+        <div style="max-height:220px;overflow:auto">${targets.map(v => `<label class="logi-line" style="justify-content:flex-start;gap:8px"><input type="checkbox" data-to="${esc(v.id)}" ${to(v) ? (v.noticed && v.invited && targets.length > 1 ? '' : 'checked') : 'disabled'}>
+          <span><b>${esc(v.name)}</b> <span class="logi-sub">${esc(to(v)) || '이메일 없음'}<br>${esc(sentInfo(v))}</span></span></label>`).join('')}</div>
+        <p><b>보낼 메일</b><br><label><input type="checkbox" id="i-notice" ${targets.length === 1 && targets[0].noticed ? '' : 'checked'}> 1. 공지 메일 (사용 방법)</label><br>
+          <label><input type="checkbox" id="i-account" ${targets.length === 1 && targets[0].invited ? '' : 'checked'}> 2. 계정 안내 메일 (아이디·비밀번호)</label></p>
         <details><summary>메일 내용 보기</summary>${mails.map(m => `<p><b>제목: ${esc(m.subject)}</b></p><div class="logi-preview" style="white-space:normal;max-height:260px;overflow:auto">${m.html}</div>`).join('')}</details>
         <p id="i-state" class="logi-note"></p>
         <div class="modal-footer"><button class="btn btn-secondary" id="i-test">내 주소로 시험 발송</button><button class="btn btn-primary" id="i-send">보내기</button></div>`
     });
     const state = body.querySelector('#i-state'), send = body.querySelector('#i-send'), test = body.querySelector('#i-test');
+    const kinds = () => ({ notice: body.querySelector('#i-notice').checked, account: body.querySelector('#i-account').checked });
+    const kindText = k => [k.notice && '공지 메일', k.account && '계정 안내 메일'].filter(Boolean).join(' + ');
     test.addEventListener('click', async () => {
+      if (!kindText(kinds())) return showToast('보낼 메일을 골라 주세요.', 'warning');
       test.disabled = true;
       let result;
-      if (await run(async () => { result = await logiSend('POST', '/invite-test'); })) showToast(esc(result.message), 'success');
+      if (await run(async () => { result = await logiSend('POST', '/invite-test', kinds()); })) showToast(esc(result.message), 'success');
       test.disabled = false;
     });
     send.addEventListener('click', async () => {
       const picked = [...body.querySelectorAll('[data-to]:checked')].map(i => targets.find(v => v.id === i.dataset.to));
       if (!picked.length) return showToast('보낼 업체를 골라 주세요.', 'warning');
-      if (!confirm(`${picked.length}곳에 안내 메일을 보낼까요?\n\n${picked.map(v => `- ${v.name}: ${to(v)}`).join('\n')}`)) return;
+      const chosen = kinds();
+      if (!kindText(chosen)) return showToast('보낼 메일을 골라 주세요.', 'warning');
+      if (!confirm(`${picked.length}곳에 ${kindText(chosen)}을 보낼까요?\n\n${picked.map(v => `- ${v.name}: ${to(v)}`).join('\n')}`)) return;
       send.disabled = test.disabled = true;
-      const notice = body.querySelector('#i-notice').checked;
       const results = [];
       for (const [n, v] of picked.entries()) {
         state.textContent = `보내는 중 ${n + 1} / ${picked.length} · ${v.name} (창을 닫지 마세요)`;
         try {
-          const r = await logiSend('POST', `/vendors/${v.id}/invite`, { notice });
+          const r = await logiSend('POST', `/vendors/${v.id}/invite`, chosen);
           results.push(`${v.name}: ${r.failed.length ? `실패 ${r.failed.join(', ')}` : '보냄'}`);
         } catch (e) {
           results.push(`${v.name}: ${e.message}`);

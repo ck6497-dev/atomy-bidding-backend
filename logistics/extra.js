@@ -524,7 +524,7 @@ export function registerExtra(router, { pool, authenticateToken, sendMail }) {
       q('SELECT email, role, is_first_login FROM users WHERE role IN ($1, $2)', [VENDOR_ROLE, 'forwarder'])
     ]);
     const [invites, changes] = await Promise.all([
-      q("SELECT forwarder_id, by_email, at FROM logi_mail_log WHERE kind = 'invite' ORDER BY at DESC"),
+      q("SELECT forwarder_id, by_email, at, kind FROM logi_mail_log WHERE kind IN ('notice', 'invite') ORDER BY at DESC"),
       q("SELECT forwarder_id, by_email, note, at FROM logi_history WHERE action = 'vendor_email' ORDER BY id DESC")
     ]);
     const order = await vendorOrder(pool);
@@ -539,7 +539,8 @@ export function registerExtra(router, { pool, authenticateToken, sendMail }) {
           return { email, pending: !!u?.is_first_login, shared: u?.role === 'forwarder' };
         }),
         countries: countries.filter(c => c.forwarder_id === v.id).map(c => c.country).sort((a, b) => COUNTRY_NAMES.indexOf(a) - COUNTRY_NAMES.indexOf(b)),
-        invited: invites.find(x => x.forwarder_id === v.id) || null,
+        noticed: invites.find(x => x.forwarder_id === v.id && x.kind === 'notice') || null,
+        invited: invites.find(x => x.forwarder_id === v.id && x.kind === 'invite') || null,
         changes: changes.filter(x => x.forwarder_id === v.id).slice(0, 5)
       };
     }));
@@ -594,8 +595,9 @@ export function registerExtra(router, { pool, authenticateToken, sendMail }) {
   const sample = () => [noticeMail('(업체명)'), accountMail('(업체명)', '담당자@업체주소', '(임시 비밀번호)')];
   router.get('/invite-preview', need('vendors'), async (req, res) => res.json(sample()));
   router.post('/invite-test', need('vendors', 'e'), async (req, res) => {
+    const [notice, account] = sample();
     try {
-      for (const mail of sample()) {
+      for (const mail of [...(req.body.notice !== false ? [notice] : []), ...(req.body.account !== false ? [account] : [])]) {
         await sendMail(req.user.email, `[시험] ${mail.subject}`, mail.html, req.user.email);
         await new Promise(r => setTimeout(r, 1100));
       }
@@ -605,7 +607,7 @@ export function registerExtra(router, { pool, authenticateToken, sendMail }) {
     res.json({ message: `${req.user.email} 로 시험 메일을 보냈습니다.` });
   });
   router.post('/vendors/:id/invite', need('vendors', 'e'), async (req, res) => {
-    res.json(await inviteVendor({ pool, sendMail, vendorId: req.params.id, notice: req.body.notice !== false, sender: req.user.email }));
+    res.json(await inviteVendor({ pool, sendMail, vendorId: req.params.id, notice: !!req.body.notice, account: !!req.body.account, sender: req.user.email }));
   });
 
   router.post('/vendors/:id/reset-password', need('vendors', 'e'), async (req, res) => {
