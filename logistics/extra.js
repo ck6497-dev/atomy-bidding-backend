@@ -9,6 +9,7 @@ import {
   MENUS, DEFAULT_PERMS, BROKER_ROW, WAREHOUSE_ROW, vendorOrder, fixedOrder, hasWarehouseRow
 } from './common.js';
 import { cleanLoginEmails, syncVendorAccounts, resetPassword, resetVendorPassword, tempPassword, VENDOR_ROLE } from './vendors.js';
+import { inviteVendor, noticeMail, accountMail } from './invite.js';
 
 const ASSIGNABLE = [...COUNTRY_NAMES, BROKER_ROW, WAREHOUSE_ROW];
 const EMAIL = /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/;
@@ -317,7 +318,7 @@ function parseSap(records) {
   return { out, errors, skipped };
 }
 
-export function registerExtra(router, { pool, authenticateToken }) {
+export function registerExtra(router, { pool, authenticateToken, sendMail }) {
   const need = (menu, mode = 'v') => async (req, res, next) => {
     req.access = await getAccess(pool, req.user);
     if (!req.access.perms[menu]?.includes(mode)) return res.status(403).json({ error: '이 메뉴의 권한이 없습니다.' });
@@ -522,6 +523,10 @@ export function registerExtra(router, { pool, authenticateToken }) {
       q('SELECT id, name, emails FROM logi_vendors ORDER BY name'), q('SELECT * FROM logi_vendor_info'), q('SELECT * FROM logi_vendor_countries'),
       q('SELECT email, role, is_first_login FROM users WHERE role IN ($1, $2)', [VENDOR_ROLE, 'forwarder'])
     ]);
+    const [invites, changes] = await Promise.all([
+      q("SELECT forwarder_id, by_email, at FROM logi_mail_log WHERE kind = 'invite' ORDER BY at DESC"),
+      q("SELECT forwarder_id, by_email, note, at FROM logi_history WHERE action = 'vendor_email' ORDER BY id DESC")
+    ]);
     const order = await vendorOrder(pool);
     const rank = v => ['forwarder', 'broker', 'other'].indexOf(info.find(x => x.forwarder_id === v.id)?.type || 'forwarder');
     vendors.sort((a, b) => rank(a) - rank(b) || order(a, b));
@@ -533,7 +538,9 @@ export function registerExtra(router, { pool, authenticateToken }) {
           const u = users.find(x => x.email.toLowerCase() === email);
           return { email, pending: !!u?.is_first_login, shared: u?.role === 'forwarder' };
         }),
-        countries: countries.filter(c => c.forwarder_id === v.id).map(c => c.country).sort((a, b) => COUNTRY_NAMES.indexOf(a) - COUNTRY_NAMES.indexOf(b))
+        countries: countries.filter(c => c.forwarder_id === v.id).map(c => c.country).sort((a, b) => COUNTRY_NAMES.indexOf(a) - COUNTRY_NAMES.indexOf(b)),
+        invited: invites.find(x => x.forwarder_id === v.id) || null,
+        changes: changes.filter(x => x.forwarder_id === v.id).slice(0, 5)
       };
     }));
   });
@@ -554,6 +561,11 @@ export function registerExtra(router, { pool, authenticateToken }) {
       if ((await client.query('SELECT 1 FROM logi_vendors WHERE name = $1 AND id <> $2', [name, vendorId])).rowCount) fail(400, '같은 이름의 업체가 있습니다.');
       if (isNew) await client.query('INSERT INTO logi_vendors (id, name) VALUES ($1, $2)', [vendorId, name]);
       else if (!(await client.query('UPDATE logi_vendors SET name = $2 WHERE id = $1', [vendorId, name])).rowCount) fail(404, '업체가 없습니다.');
+      const before = (await client.query('SELECT v.emails, i.tax_emails FROM logi_vendors v LEFT JOIN logi_vendor_info i ON i.forwarder_id = v.id WHERE v.id = $1', [vendorId])).rows[0];
+      const list = a => a?.length ? a.join(', ') : '(없음)';
+      const diff = [['로그인', before?.emails, type === 'other' ? [] : logins], ['세금계산서', before?.tax_emails, emails]]
+        .filter(([, a, b]) => list(a) !== list(b)).map(([label, a, b]) => `${label}: ${list(a)} → ${list(b)}`);
+      if (diff.length) await client.query(`INSERT INTO logi_history (month, forwarder_id, action, by_email, note) VALUES ('0000-00',$1,'vendor_email',$2,$3)`, [vendorId, req.user.email, diff.join(' / ')]);
       const created = await syncVendorAccounts(client, vendorId, type === 'other' ? [] : logins);
       await client.query(`INSERT INTO logi_vendor_info (forwarder_id, type, tax_emails, memo, active) VALUES ($1,$2,$3,$4,$5)
         ON CONFLICT (forwarder_id) DO UPDATE SET type=$2, tax_emails=$3, memo=$4, active=$5`,
@@ -578,6 +590,24 @@ export function registerExtra(router, { pool, authenticateToken }) {
   router.put('/vendors/:id', need('vendors', 'e'), async (req, res) => {
     res.json({ message: '저장했습니다.', created: await saveVendor(req, req.params.id, false) });
   });
+  // 안내 메일: 내용 미리보기, 내 주소로 시험, 업체에 발송
+  const sample = () => [noticeMail('(업체명)'), accountMail('(업체명)', '담당자@업체주소', '(임시 비밀번호)')];
+  router.get('/invite-preview', need('vendors'), async (req, res) => res.json(sample()));
+  router.post('/invite-test', need('vendors', 'e'), async (req, res) => {
+    try {
+      for (const mail of sample()) {
+        await sendMail(req.user.email, `[시험] ${mail.subject}`, mail.html, req.user.email);
+        await new Promise(r => setTimeout(r, 1100));
+      }
+    } catch (e) {
+      fail(502, `메일을 보내지 못했습니다. ${e.text || e.message}`);
+    }
+    res.json({ message: `${req.user.email} 로 시험 메일을 보냈습니다.` });
+  });
+  router.post('/vendors/:id/invite', need('vendors', 'e'), async (req, res) => {
+    res.json(await inviteVendor({ pool, sendMail, vendorId: req.params.id, notice: req.body.notice !== false, sender: req.user.email }));
+  });
+
   router.post('/vendors/:id/reset-password', need('vendors', 'e'), async (req, res) => {
     const email = String(req.body.email || '').toLowerCase();
     if (!(await q('SELECT 1 FROM logi_vendors WHERE id = $1 AND emails ? $2', [req.params.id, email])).length) fail(404, '업체 계정이 아닙니다.');

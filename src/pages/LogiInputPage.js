@@ -5,7 +5,6 @@ import { showToast } from '../components/Toast.js';
 import { excelGrid } from './logi/grid.js';
 
 const FIELDS = [['sea_cost', '해상 비용(원)'], ['air_cost', 'AIR 비용(원)'], ['sea_bl', '해상 B/L'], ['air_bl', 'AIR B/L']];
-const deadline = m => { const [y, mm] = m.split('-').map(Number); return new Date(Date.UTC(y, mm, 10)).toISOString().slice(0, 10); };
 const digits = v => String(v ?? '').replace(/[^\d]/g, '');
 
 export async function renderLogiInputPage(container) {
@@ -31,12 +30,9 @@ export async function renderLogiInputPage(container) {
   function render() {
     const unused = meta.countries.filter(c => !data.rows.some(r => r.country === c));
     const badge = locked() ? '<span class="logi-pill green">제출 완료 (잠금)</span>' : '<span class="logi-pill yellow">작성 중</span>';
-    const due = deadline(month);
-    const day = '일월화수목금토'[new Date(due + 'T00:00:00Z').getUTCDay()];
     container.innerHTML = `<div class="logi-page">
       <div class="logi-title">
         <h1>${monthLabel(month)} 물류비 입력</h1>${badge}
-        <span class="logi-note" style="margin:0">제출 마감 ${due} (${day})</span>
         <span class="logi-push logi-actions"><b>${esc(data.vendor)}</b>
           <input type="month" id="logi-month" class="form-input logi-auto" value="${month}" max="${meta.lastMonth}" aria-label="월 선택"></span>
       </div>

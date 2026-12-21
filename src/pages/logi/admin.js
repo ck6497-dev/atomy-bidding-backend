@@ -3,6 +3,7 @@ import { logiGet, logiSend, esc, monthLabel } from '../../logiApi.js';
 import { showModal, closeModal } from '../../components/Modal.js';
 import { showToast } from '../../components/Toast.js';
 import { run } from './index.js';
+import { sentText } from './taxMail.js';
 
 const TYPES = { forwarder: '포워더', broker: '관세사', other: '기타 거래처' };
 
@@ -60,6 +61,9 @@ export async function renderVendors(container, me) {
       ${canEdit ? `<div class="logi-actions"><button class="btn btn-primary" id="v-save">저장</button>
         ${d.id ? `<button class="btn ${d.active ? 'btn-danger' : 'btn-secondary'}" id="v-toggle">${d.active ? '사용 중지' : '다시 사용'}</button>` : ''}
         <span class="logi-note" style="margin:0">중지해도 지난 기록은 남습니다</span></div>` : ''}
+      ${canEdit && d.id && d.active && d.type !== 'other' ? `<div class="logi-field"><button class="btn btn-secondary" id="v-invite">안내 메일 보내기</button>
+        <span class="logi-sub">${d.invited ? `보냄 ${esc(sentText(d.invited))}` : '아직 보내지 않았습니다'} · 저장된 주소로 보냅니다</span></div>` : ''}
+      ${d.changes?.length ? `<div class="logi-field"><span class="logi-label">이메일 변경 이력</span>${d.changes.map(c => `<div class="logi-sub">${esc(sentText(c))}<br>${esc(c.note)}</div>`).join('')}</div>` : ''}
     </section>`;
   }
 
@@ -67,7 +71,7 @@ export async function renderVendors(container, me) {
     const shown = list.filter(v => filter === 'all' || v.type === filter);
     container.innerHTML = `
       <div class="logi-title"><h1>물류비 업체 관리</h1><span class="logi-note" style="margin:0">월 물류비 전용 목록 (입찰의 포워더 관리와 별개) · 업체는 자기 것만 봅니다</span>
-        ${canEdit ? '<button class="btn btn-primary logi-push" id="v-add">업체 추가</button>' : ''}</div>
+        ${canEdit ? '<span class="logi-push logi-actions"><button class="btn btn-secondary" id="v-invite-all">안내 메일 전체 보내기</button><button class="btn btn-primary" id="v-add">업체 추가</button></span>' : ''}</div>
       <div class="logi-split">
         <section class="logi-card">
           <div class="logi-tags">${[['all', '전체'], ...Object.entries(TYPES)].map(([k, l]) => `<button class="logi-pill ${filter === k ? 'blue' : ''}" data-filter="${k}">${l}</button>`).join('')}</div>
@@ -80,6 +84,50 @@ export async function renderVendors(container, me) {
         ${detail()}
       </div>`;
     bind();
+  }
+
+  // 보낼 업체를 고르고 내용을 확인한 뒤 한 곳씩 차례로 보낸다
+  async function invite(vendors) {
+    let mails;
+    if (!await run(async () => { mails = await logiGet('/invite-preview'); })) return;
+    const targets = vendors.filter(v => v.active && v.type !== 'other');
+    const to = v => (v.logins.length ? v.logins.map(l => l.email) : v.taxEmails).join(', ');
+    const body = showModal({
+      title: '업체 안내 메일 보내기',
+      content: `<p class="logi-note">업체마다 따로 보내며, 담당자 주소마다 자기 계정만 적혀 갑니다. 임시 비밀번호는 화면에 보이지 않습니다. 이미 비밀번호를 정한 계정은 바뀌지 않습니다.</p>
+        <div style="max-height:220px;overflow:auto">${targets.map(v => `<label class="logi-line" style="justify-content:flex-start;gap:8px"><input type="checkbox" data-to="${esc(v.id)}" ${to(v) ? (v.invited && targets.length > 1 ? '' : 'checked') : 'disabled'}>
+          <span><b>${esc(v.name)}</b> <span class="logi-sub">${esc(to(v)) || '이메일 없음'}${v.invited ? ` · 보냄 ${esc(sentText(v.invited))}` : ''}</span></span></label>`).join('')}</div>
+        <p><label><input type="checkbox" id="i-notice" ${targets.length === 1 && targets[0].invited ? '' : 'checked'}> 공지 메일(사용 방법)도 함께 보내기</label></p>
+        <details><summary>메일 내용 보기</summary>${mails.map(m => `<p><b>제목: ${esc(m.subject)}</b></p><div class="logi-preview" style="white-space:normal;max-height:260px;overflow:auto">${m.html}</div>`).join('')}</details>
+        <p id="i-state" class="logi-note"></p>
+        <div class="modal-footer"><button class="btn btn-secondary" id="i-test">내 주소로 시험 발송</button><button class="btn btn-primary" id="i-send">보내기</button></div>`
+    });
+    const state = body.querySelector('#i-state'), send = body.querySelector('#i-send'), test = body.querySelector('#i-test');
+    test.addEventListener('click', async () => {
+      test.disabled = true;
+      let result;
+      if (await run(async () => { result = await logiSend('POST', '/invite-test'); })) showToast(esc(result.message), 'success');
+      test.disabled = false;
+    });
+    send.addEventListener('click', async () => {
+      const picked = [...body.querySelectorAll('[data-to]:checked')].map(i => targets.find(v => v.id === i.dataset.to));
+      if (!picked.length) return showToast('보낼 업체를 골라 주세요.', 'warning');
+      if (!confirm(`${picked.length}곳에 안내 메일을 보낼까요?\n\n${picked.map(v => `- ${v.name}: ${to(v)}`).join('\n')}`)) return;
+      send.disabled = test.disabled = true;
+      const notice = body.querySelector('#i-notice').checked;
+      const results = [];
+      for (const [n, v] of picked.entries()) {
+        state.textContent = `보내는 중 ${n + 1} / ${picked.length} · ${v.name} (창을 닫지 마세요)`;
+        try {
+          const r = await logiSend('POST', `/vendors/${v.id}/invite`, { notice });
+          results.push(`${v.name}: ${r.failed.length ? `실패 ${r.failed.join(', ')}` : '보냄'}`);
+        } catch (e) {
+          results.push(`${v.name}: ${e.message}`);
+        }
+      }
+      state.innerHTML = results.map(esc).join('<br>');
+      await run(() => load(draft.id));
+    });
   }
 
   // 화면의 입력값을 draft 에 담는다 (다시 그려도 남도록)
@@ -130,6 +178,8 @@ export async function renderVendors(container, me) {
       if (await run(async () => { account = await logiSend('POST', `/vendors/${draft.id}/reset-password`, { email: el.dataset.reset }); })) showAccounts([account]);
     });
     on('#v-save', 'click', () => save(draft.active));
+    on('#v-invite-all', 'click', () => invite(list));
+    on('#v-invite', 'click', () => invite(list.filter(v => v.id === draft.id)));
     on('#v-toggle', 'click', () => {
       if (!draft.active || confirm('이 업체의 로그인과 제출을 중지할까요?')) save(!draft.active);
     });

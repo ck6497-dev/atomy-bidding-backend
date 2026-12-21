@@ -137,7 +137,7 @@ async function workbookFile(res, filename, header, rows) {
   sendFile(res, filename, XLSX, await wb.xlsx.writeBuffer());
 }
 
-export function createLogisticsRouter({ pool, authenticateToken }) {
+export function createLogisticsRouter({ pool, authenticateToken, sendMail }) {
   const router = express.Router();
   router.use(authenticateToken);
   // 입찰 계정은 같은 이메일이 물류비 업체로 등록된 경우에만, 업체 입력 화면만 쓸 수 있다
@@ -526,7 +526,7 @@ export function createLogisticsRouter({ pool, authenticateToken }) {
     return workbookFile(res, `물류비_대시보드RAW_${month}.xlsx`, ['country', 'region', 'month', 'export', 'sea_cost', 'air_cost', 'cost', 'sea_bl', 'air_bl'], rows);
   });
 
-  registerExtra(router, { pool, authenticateToken });
+  registerExtra(router, { pool, authenticateToken, sendMail });
 
   router.use((err, req, res, next) => {
     if (err.type === 'entity.too.large') return res.status(413).json({ error: '파일은 20MB 이하만 올릴 수 있습니다.' });
