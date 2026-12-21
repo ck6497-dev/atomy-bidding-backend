@@ -53,6 +53,12 @@ export async function vendorOrder(db) {
   return (a, b) => (score.get(b.id) || 0) - (score.get(a.id) || 0) || a.name.localeCompare(b.name, 'ko');
 }
 
+// 제출 현황·확인 현황의 업체 행 순서(고정). 목록에 없는 업체는 뒤에 이름순
+const FIXED_ORDER = [/고려해운/, /로릭/, /서중/, /씨제이|^CJ/i, /도성/, /판토스(?!.*(과경|부산))/, /판토스.*과경/, /유니코/,
+  /디맥스|dimax/i, /아이온/, /제이월드/, /로드스타|lodestar/i, /예일/, /에스제이/, /^MNC$/i, /new\s*world|NWS/i, /뮤추얼/, /^세인$/];
+const rankOf = name => { const i = FIXED_ORDER.findIndex(re => re.test(String(name).trim())); return i < 0 ? FIXED_ORDER.length : i; };
+export const fixedOrder = (a, b) => rankOf(a.name) - rankOf(b.name) || a.name.localeCompare(b.name, 'ko');
+
 // 메뉴별 권한: v = 보기, e = 수정
 export const MENUS = {
   checks: '내 확인 목록', confirm: '확인 현황(전체)', status: '제출 현황', history: '과거 내역 조회',
@@ -72,5 +78,6 @@ export async function getAccess(pool, user) {
   let perms = user.role === 'admin' ? TEAM : user.role === 'staff' ? INTERNAL : {};
   if (member && !member.active) perms = {};
   else if (member?.perms) perms = member.perms;
+  if (['admin', 'staff'].includes(user.role) && (!member || member.active) && !perms.confirm) perms = { ...perms, confirm: 'v' };
   return { member, superAdmin: false, perms };
 }

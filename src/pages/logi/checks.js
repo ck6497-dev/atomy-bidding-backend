@@ -1,6 +1,6 @@
 // 내 확인 목록, 확인 현황과 세금계산서 요청 메일
 import { logiGet, logiSend, logiDownload, esc, won, monthLabel } from '../../logiApi.js';
-import { sendEmailApi } from '../../store.js';
+import { openTaxMail, sentText } from './taxMail.js';
 import { showModal, closeModal } from '../../components/Modal.js';
 import { showToast } from '../../components/Toast.js';
 import { run } from './index.js';
@@ -75,16 +75,13 @@ export async function renderChecks(container, me) {
 }
 
 export async function renderConfirm(container, me) {
+  const canCheck = !!me.perms.checks?.includes('e');
   const meta = await logiGet('/meta');
   let month = meta.lastMonth, data, onlyMine = false;
   const load = async () => { data = await logiGet(`/confirm/${month}`); render(); };
 
-  const fill = (text, v) => text
-    .replaceAll('{업체명}', v.name).replaceAll('{월}', monthLabel(month))
-    .replaceAll('{해상금액}', won(v.seaTotal)).replaceAll('{항공금액}', won(v.airTotal));
-
   function render() {
-    const list = data.vendors.filter(v => v.submitted && (!onlyMine || v.items.some(i => i.memberId === data.myId && i.state !== 'ok')));
+    const list = data.vendors.filter(v => !onlyMine || v.items.some(i => i.memberId === data.myId && i.state !== 'ok'));
     const submitted = data.vendors.filter(v => v.submitted);
     const air = submitted.flatMap(v => v.air.map(a => ({ vendor: v.name, ...a })));
     const myWaiting = submitted.flatMap(v => v.items).filter(i => i.memberId === data.myId && i.state !== 'ok').length;
@@ -93,21 +90,31 @@ export async function renderConfirm(container, me) {
     const chip = i => {
       const cls = i.state === 'ok' ? 'ok' : i.state === 'problem' ? 'problem' : i.kind === 'air' ? 'air' : 'wait';
       const text = i.state === 'ok' ? '확인' : i.state === 'problem' ? '문제 있음' : i.kind === 'air' ? '확인 대기' : '대기';
-      return `<span class="logi-chip ${cls}" title="${esc(i.memo)}">${esc(i.member)} ${KIND[i.kind]} ${text}</span>`;
+      return `<span class="logi-chip ${cls}" title="${esc(i.memo)}">${KIND[i.kind]} ${text}</span>`;
     };
-    const table = (title, note, rows) => rows.length ? `<section class="logi-card">
-      <div class="logi-card-head"><h3>${title}</h3><span class="logi-note" style="margin:0">${note}</span></div>
-      <div class="logi-scroll"><table class="logi-table">
-        <thead><tr><th>업체</th><th>담당자별 확인</th><th>확인완료</th><th>세금계산서 요청 메일</th><th>계산서 처리</th></tr></thead>
+    // 본인 칸에만 "확인했습니다". AIR 사유가 아직 없으면 내 확인 목록에서 적는다
+    const mine = (v, i) => {
+      if (!canCheck || i.memberId !== data.myId || i.state === 'ok') return '';
+      const needReason = i.kind === 'air' && i.countries.some(c => !v.air.find(a => a.country === c.country)?.reason);
+      return needReason ? '<a class="logi-sub" href="#/logi-checks">AIR 사유 입력하러 가기</a>'
+        : `<button class="btn btn-sm btn-primary" data-ok="${esc(v.id)}" data-kind="${i.kind}">확인했습니다</button>`;
+    };
+    const cell = (v, m) => {
+      if (!v.submitted) return v.expected.includes(m.id) ? '<small class="logi-nowrap">제출 대기</small>' : '-';
+      return v.items.filter(i => i.memberId === m.id).map(i => `<div>${chip(i)}${mine(v, i)}</div>`).join('') || '-';
+    };
+    const table = rows => `<section class="logi-card">
+      <div class="logi-card-head"><h3>업체별 확인</h3><span class="logi-note" style="margin:0">"-"는 해당 없음입니다. AIR 칸은 AIR 금액이 있을 때만 생기고, "확인했습니다"는 본인 칸에서만 누를 수 있습니다.</span></div>
+      <div class="logi-scroll"><table class="logi-table logi-board">
+        <thead><tr><th>업체</th>${data.members.map(m => `<th class="${m.id === data.myId ? 'logi-mine-col' : ''}">${esc(m.name)}</th>`).join('')}<th>확인완료</th><th>세금계산서 요청 메일</th><th>계산서 처리</th></tr></thead>
         <tbody>${rows.map(v => `<tr>
           <td><b>${esc(v.name)}</b></td>
-          <td>${v.items.map(chip).join('') || '<small>담당자 없음</small>'}</td>
-          <td><span class="logi-pill ${v.done ? 'green' : 'yellow'}">${v.done ? '확인완료' : `확인 대기 ${v.pending}`}</span></td>
-          <td>${data.canEdit ? `<button class="btn btn-sm ${v.done && !v.mails.length ? 'btn-primary' : 'btn-secondary'}" data-mail="${esc(v.id)}" ${v.done && v.taxEmails.length ? '' : 'disabled'}>${v.mails.length ? '다시 보내기' : '세금계산서 요청 메일 보내기'}</button>` : ''}
-            <small class="logi-sub">${!v.taxEmails.length ? '수신 이메일 없음' : v.mails.length ? `발송함 ${new Date(v.mails.at(-1).at).toLocaleString('ko-KR')}` : v.done ? '' : '확인완료 후 가능'}</small></td>
-          <td>${taxBox(v, 'sea', v.type === 'broker' ? '관세' : '해상')}${v.airTotal > 0 ? `<br>${taxBox(v, 'air', '항공')}` : ''}</td>
-        </tr>`).join('')}</tbody></table></div></section>` : '';
-    const forwarders = list.filter(v => v.type === 'forwarder'), rest = list.filter(v => v.type !== 'forwarder');
+          ${data.members.map(m => `<td class="${m.id === data.myId ? 'logi-mine-col' : ''}">${cell(v, m)}</td>`).join('')}
+          <td><span class="logi-pill ${v.done ? 'green' : v.submitted ? 'yellow' : ''}">${v.done ? '확인완료' : v.submitted ? `확인 대기 ${v.pending}` : '제출 대기'}</span></td>
+          <td>${data.canEdit ? `<button class="btn btn-sm ${v.done && !v.mails.length ? 'btn-primary' : 'btn-secondary'}" data-mail="${esc(v.id)}" ${v.done && v.taxEmails.length ? '' : 'disabled'}>${v.mails.length ? '다시 보내기' : '요청 메일'}</button>` : ''}
+            <small class="logi-sub">${!v.taxEmails.length ? '수신 이메일 없음' : v.mails.length ? `발송 ${esc(sentText(v.mails.at(-1)))}` : v.done ? '' : '확인완료 후 가능'}</small></td>
+          <td>${v.submitted ? `${taxBox(v, 'sea', v.type === 'broker' ? '관세' : '해상')}${v.airTotal > 0 ? `<br>${taxBox(v, 'air', '항공')}` : ''}` : '-'}</td>
+        </tr>`).join('')}</tbody></table></div></section>`;
     container.innerHTML = `
       <div class="logi-title"><h1>내부 확인 현황</h1>${monthInput(month, meta.lastMonth)}
         <button class="btn btn-sm ${onlyMine ? 'btn-primary' : 'btn-secondary'}" id="logi-mine">내 확인 대기만 보기</button>
@@ -118,9 +125,7 @@ export async function renderConfirm(container, me) {
           .map(([l, v, u]) => `<div class="logi-card">${l}<b>${v} <small>${u}</small></b></div>`).join('')}
       </div>
       <div class="logi-tags"><span class="logi-chip ok">확인함</span><span class="logi-chip wait">확인 대기</span><span class="logi-chip air">AIR (사유 필요)</span></div>
-      ${table('포워더', '칸은 업체가 제출한 내용에 맞춰 자동으로 생깁니다. AIR 칸은 AIR 금액이 있을 때만 나타납니다.', forwarders)}
-      ${table('관세사와 기타 항목', '항목별 담당자가 확인합니다', rest)}
-      ${list.length ? '' : '<section class="logi-card">제출한 업체가 없습니다.</section>'}
+      ${list.length ? table(list) : '<section class="logi-card">표시할 업체가 없습니다.</section>'}
       <section class="logi-card"><h3>AIR 사유 (결재용)</h3>
         ${air.map(a => `<div class="logi-box"><b>${esc(a.vendor)} · ${esc(a.country)} · ${won(a.amount)}원</b><div class="${a.reason ? '' : 'logi-error'}">${esc(a.reason) || '사유를 입력해 주세요 (입력 전에는 확인완료가 되지 않습니다)'}</div></div>`).join('') || '<p class="logi-note" style="margin:0">AIR 발생이 없습니다.</p>'}
       </section>`;
@@ -130,27 +135,13 @@ export async function renderConfirm(container, me) {
     container.querySelector('#logi-template-edit')?.addEventListener('click', editTemplate);
     container.querySelectorAll('[data-tax]').forEach(box => box.addEventListener('change', () =>
       run(() => logiSend('PUT', `/confirm/${month}/tax`, { forwarderId: box.dataset.id, kind: box.dataset.tax, done: box.checked }), '저장했습니다.')));
-    container.querySelectorAll('[data-mail]').forEach(b => b.addEventListener('click', () => mail(data.vendors.find(v => v.id === b.dataset.mail))));
-  }
-
-  function mail(v) {
-    const subject = fill(data.template.subject, v), text = fill(data.template.body, v);
-    const body = showModal({
-      title: '세금계산서 요청 메일 미리보기',
-      content: `${v.mails.length ? '<p class="logi-error">이미 발송했습니다. 다시 보내시겠어요?</p>' : ''}
-        <p><b>받는 사람</b> ${v.taxEmails.map(esc).join(', ')}</p><p><b>제목</b> ${esc(subject)}</p>
-        <div class="logi-preview">${esc(text)}</div>
-        <div class="modal-footer"><button class="btn btn-primary" id="logi-send">보내기</button></div>`
-    });
-    body.querySelector('#logi-send').addEventListener('click', async e => {
-      e.target.disabled = true;
-      const receivers = v.taxEmails.join(', ');
-      const sent = await run(async () => {
-        await sendEmailApi(receivers, subject, `<div style="white-space:pre-wrap">${esc(text)}</div>`, true);
-        await logiSend('POST', `/confirm/${month}/mail-sent`, { forwarderId: v.id, receivers });
-      }, '메일을 보냈습니다.');
-      if (sent) { closeModal(); await run(load); } else e.target.disabled = false;
-    });
+    container.querySelectorAll('[data-mail]').forEach(b => b.addEventListener('click', () =>
+      openTaxMail({ vendor: data.vendors.find(v => v.id === b.dataset.mail), template: data.template, month, onSent: () => run(load) })));
+    container.querySelectorAll('[data-ok]').forEach(b => b.addEventListener('click', async () => {
+      b.disabled = true;
+      await run(() => logiSend('POST', `/checks/${month}`, { forwarderId: b.dataset.ok, kind: b.dataset.kind, state: 'ok' }), '확인했습니다.');
+      await run(load);
+    }));
   }
 
   function editTemplate() {

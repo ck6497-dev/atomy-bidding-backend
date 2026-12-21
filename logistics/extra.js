@@ -6,7 +6,7 @@ import bcrypt from 'bcrypt';
 import { COUNTRIES, COUNTRY_NAMES, REGION_OF, EXTRA_ROWS } from './master.js';
 import {
   fail, checkMonth, isMonth, prevMonth, lastMonth, isReference, getAccess,
-  MENUS, DEFAULT_PERMS, BROKER_ROW, WAREHOUSE_ROW, vendorOrder
+  MENUS, DEFAULT_PERMS, BROKER_ROW, WAREHOUSE_ROW, vendorOrder, fixedOrder, hasWarehouseRow
 } from './common.js';
 import { cleanLoginEmails, syncVendorAccounts, resetPassword, resetVendorPassword, tempPassword, VENDOR_ROLE } from './vendors.js';
 
@@ -66,6 +66,7 @@ export async function initExtraDB(pool) {
     CREATE TABLE IF NOT EXISTS logi_sap (
       key VARCHAR(30) NOT NULL, month CHAR(7) NOT NULL, data JSONB NOT NULL, PRIMARY KEY (key, month)
     );
+    ALTER TABLE logi_mail_log ADD COLUMN IF NOT EXISTS kind VARCHAR(10) NOT NULL DEFAULT 'tax';
     CREATE TABLE IF NOT EXISTS logi_vendor_cost (
       key VARCHAR(100) NOT NULL, month CHAR(7) NOT NULL, data JSONB NOT NULL, PRIMARY KEY (key, month)
     );
@@ -92,13 +93,12 @@ export async function buildChecks(pool, month) {
        WHERE m.active AND c.from_month <= $1 AND (c.to_month IS NULL OR c.to_month >= $1) ORDER BY m.id`),
     q('SELECT * FROM logi_checks WHERE month = $1'),
     q('SELECT * FROM logi_air_reasons WHERE month = $1'),
-    q('SELECT * FROM logi_mail_log WHERE month = $1 ORDER BY at'),
+    q("SELECT * FROM logi_mail_log WHERE month = $1 AND kind = 'tax' ORDER BY at"),
     q('SELECT * FROM logi_tax_done WHERE month = $1'),
     q('SELECT * FROM logi_vendor_info', []),
     q('SELECT f.id, f.filename, f.submission_id FROM logi_files f JOIN logi_submissions s ON s.id = f.submission_id WHERE s.month = $1')
   ]);
-  const order = await vendorOrder(pool);
-  subs.sort((a, b) => order({ id: a.forwarder_id, name: a.name }, { id: b.forwarder_id, name: b.name }));
+  subs.sort(fixedOrder);
   const unassigned = new Set();
   const vendors = subs.map(s => {
     const mine = rows.filter(r => r.submission_id === s.id).map(r => ({
@@ -144,6 +144,40 @@ export async function buildChecks(pool, month) {
     };
   });
   return { vendors, unassigned: [...unassigned] };
+}
+
+// 확인 현황: 제출 전 업체까지 모든 업체 행과 전체 담당자 열
+async function confirmBoard(pool, month) {
+  const q = (text, params = []) => pool.query(text, params).then(r => r.rows);
+  const [base, vendors, info, assigned, owned, mails, draftRows] = await Promise.all([
+    buildChecks(pool, month),
+    q('SELECT id, name FROM logi_vendors'),
+    q('SELECT * FROM logi_vendor_info'),
+    q('SELECT * FROM logi_vendor_countries'),
+    q(`SELECT m.id, m.name, c.country FROM logi_members m JOIN logi_member_countries c ON c.member_id = m.id
+       WHERE m.active AND c.from_month <= $1 AND (c.to_month IS NULL OR c.to_month >= $1) ORDER BY m.id`, [month]),
+    q("SELECT * FROM logi_mail_log WHERE month = $1 AND kind = 'tax' ORDER BY at", [month]),
+    q('SELECT s.forwarder_id, r.country FROM logi_rows r JOIN logi_submissions s ON s.id = r.submission_id WHERE s.month = $1', [month])
+  ]);
+  const members = [...new Map(owned.map(m => [m.id, { id: m.id, name: m.name }])).values()];
+  const list = vendors.map(v => {
+    const i = info.find(x => x.forwarder_id === v.id);
+    const found = base.vendors.find(x => x.id === v.id);
+    const target = (i?.active ?? true) && i?.type !== 'other';
+    if (!target && !found?.submitted) return null;
+    let countries = i?.type === 'broker' ? [BROKER_ROW] : assigned.filter(a => a.forwarder_id === v.id).map(a => a.country);
+    if (countries.length && hasWarehouseRow(v.name)) countries = [...countries, WAREHOUSE_ROW];
+    countries = [...countries, ...draftRows.filter(r => r.forwarder_id === v.id).map(r => r.country)];
+    const expected = [...new Set(owned.filter(m => countries.includes(m.country)).map(m => m.id))];
+    return {
+      ...(found || {
+        id: v.id, name: v.name, type: i?.type || 'forwarder', submitted: false, items: [], air: [], pending: 0, done: false,
+        seaTotal: 0, airTotal: 0, tax: [], taxEmails: i?.tax_emails || [], mails: mails.filter(m => m.forwarder_id === v.id)
+      }),
+      expected
+    };
+  }).filter(Boolean).sort(fixedOrder);
+  return { vendors: list, members, unassigned: base.unassigned };
 }
 
 // SAP에서 내려받은 파일의 열 제목 (왼쪽) → 저장하는 이름 (띄어쓰기 없이)
@@ -352,11 +386,17 @@ export function registerExtra(router, { pool, authenticateToken }) {
   // ── 확인 현황 / 세금계산서 메일 ────────────────
   router.get('/confirm/:month', need('confirm'), async (req, res) => {
     const month = checkMonth(req.params.month);
-    res.json({ ...await buildChecks(pool, month), template: await setting('mail', MAIL_DEFAULT), canEdit: req.access.perms.confirm.includes('e'), myId: req.access.member?.id || null });
+    res.json({ ...await confirmBoard(pool, month), template: await setting('mail', MAIL_DEFAULT), canEdit: req.access.perms.confirm.includes('e'), myId: req.access.member?.id || null });
   });
 
   router.post('/confirm/:month/mail-sent', need('confirm', 'e'), async (req, res) => {
     await q('INSERT INTO logi_mail_log (month, forwarder_id, receivers, by_email) VALUES ($1,$2,$3,$4)',
+      [checkMonth(req.params.month), String(req.body.forwarderId), String(req.body.receivers), req.user.email]);
+    res.json({ message: '발송 기록을 남겼습니다.' });
+  });
+
+  router.post('/remind/:month/sent', need('status'), async (req, res) => {
+    await q("INSERT INTO logi_mail_log (month, forwarder_id, receivers, by_email, kind) VALUES ($1,$2,$3,$4,'remind')",
       [checkMonth(req.params.month), String(req.body.forwarderId), String(req.body.receivers), req.user.email]);
     res.json({ message: '발송 기록을 남겼습니다.' });
   });

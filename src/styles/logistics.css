@@ -121,6 +121,10 @@ button.logi-pill.blue { border-color: #2457c5; }
 .logi-chip.ok { color: #176a40; border-color: #176a40; background: #e0f3e8; }
 .logi-chip.wait { color: #8a5a00; border-color: #8a5a00; background: #fff3d6; }
 .logi-chip.air, .logi-chip.problem { color: #a3231b; border-color: #a3231b; background: #fde7e5; }
+.logi-board th, .logi-board td { padding: 6px 5px; font-size: 12px; }
+.logi-board td:first-child, .logi-board th:first-child { position: sticky; left: 0; background: var(--bg-card, #fff); min-width: 110px; }
+.logi-board .logi-mine-col { background: #eef4ff; }
+.logi-board td, .logi-board td .logi-sub { white-space: nowrap; }
 .logi-preview { white-space: pre-wrap; border: 1px solid var(--border-color); border-radius: 8px; padding: 10px; }
 .logi-sub { display: block; color: var(--text-secondary); }
 .logi-wide { width: 100%; margin-bottom: 6px; }
