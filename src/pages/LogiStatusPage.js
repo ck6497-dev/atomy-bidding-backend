@@ -4,13 +4,14 @@ import { logiGet, logiSend, logiUpload, logiDownload, esc, won, monthLabel } fro
 import { sendEmailApi } from '../store.js';
 import { showModal, closeModal } from '../components/Modal.js';
 import { showToast } from '../components/Toast.js';
+import { openTaxMail, sentText } from './logi/taxMail.js';
 
 const STATUS = { submitted: '제출 완료', draft: '작성 중', none: '미제출' };
 
 export async function renderLogiStatusPage(container) {
   const meta = await logiGet('/meta');
   let month = meta.lastMonth;
-  let data;
+  let data, conf;
 
   const run = async (task, done) => {
     try {
@@ -22,7 +23,12 @@ export async function renderLogiStatusPage(container) {
       return false;
     }
   };
-  const load = async () => { data = await logiGet(`/admin/status/${month}`); render(); };
+  // 세금계산서 요청은 확인 현황과 같은 자료(확인완료 여부, 수신자, 발송 기록)를 쓴다
+  const load = async () => {
+    data = await logiGet(`/admin/status/${month}`);
+    conf = await logiGet(`/confirm/${month}`).catch(() => null);
+    render();
+  };
   const targets = () => data.vendors.filter(v => v.countries.length || v.status !== 'none');
 
   function render() {
@@ -34,7 +40,13 @@ export async function renderLogiStatusPage(container) {
     const due = new Date(Date.UTC(y, m, 10));
     const pill = { submitted: 'green', draft: 'yellow', none: '' };
     const sum = k => list.filter(v => v.verdict.code !== 'ref').reduce((t, v) => t + (v[k] || 0), 0);
-    const waiting = list.filter(v => v.status !== 'submitted').length;
+    const notice = v => {
+      const c = conf?.vendors.find(x => x.id === v.id);
+      const remind = data.reminders.find(r => r.forwarder_id === v.id), tax = c?.mails.at(-1);
+      return `<button class="btn btn-sm btn-secondary" data-remind="${esc(v.id)}" ${v.status !== 'submitted' && v.email ? '' : 'disabled'} title="${v.email ? '미제출 또는 작성 중일 때' : '업체 담당 이메일이 없습니다'}">미제출 알림</button>
+        <button class="btn btn-sm btn-secondary" data-taxmail="${esc(v.id)}" ${conf?.canEdit && c?.done && c.taxEmails.length ? '' : 'disabled'} title="${c && !c.taxEmails.length ? '세금계산서 수신 이메일이 없습니다' : '내부 확인이 모두 끝나면'}">세금계산서 요청</button>
+        ${remind ? `<small class="logi-sub">알림 ${esc(sentText(remind))}</small>` : ''}${tax ? `<small class="logi-sub">계산서 요청 ${esc(sentText(tax))}</small>` : ''}`;
+    };
     const uploaded = list.filter(v => v.fileNames.length);
     container.innerHTML = `
       <div class="logi-title">
@@ -64,6 +76,7 @@ export async function renderLogiStatusPage(container) {
                 <td><span class="logi-actions">
                   ${v.status === 'submitted' ? `<button class="btn btn-sm btn-danger" data-unlock="${esc(v.id)}">잠금 해제</button>` : ''}
                   ${v.status !== 'none' ? `<button class="btn btn-sm btn-secondary" data-rewrite="${esc(v.id)}">재작성 요청</button>` : ''}
+                  ${notice(v)}
                   ${countryButton(v)}
                 </span></td>
               </tr>`).join('') || '<tr><td colspan="9">담당 국가가 지정된 업체가 없습니다.</td></tr>'}
@@ -74,10 +87,9 @@ export async function renderLogiStatusPage(container) {
       </section>
       <div class="logi-half">
         <section class="logi-card">
-          <h3>내보내기와 알림</h3>
+          <h3>내보내기</h3>
           <p><button class="btn btn-primary btn-block" data-export="summary">취합 파일 내보내기 (엑셀)</button></p>
           <p><button class="btn btn-secondary btn-block" data-export="erp">ERP 업로드 파일 만들기</button></p>
-          <p><button class="btn btn-secondary btn-block" id="logi-remind">미제출 ${waiting}곳에 알림 메일 보내기</button></p>
           <p><button class="logi-textbtn" data-export="report">대시보드용 RAW 내려받기 (수출금액 포함)</button></p>
           <p class="logi-note">모든 업체가 제출되고 검증이 끝나면 사유 없이 내보낼 수 있습니다. 취합 파일은 지금 보고서 시트의 취합 형식과 같습니다.</p>
         </section>
@@ -116,6 +128,19 @@ export async function renderLogiStatusPage(container) {
         }
       }
     }, '메일을 보냈습니다.');
+  }
+
+  // 업체 담당 이메일 전체에 한 통
+  async function remind(v) {
+    const subject = `[애터미] ${monthLabel(month)} 물류비 제출 요청`;
+    if (!confirm(`미제출 알림을 보낼까요?\n\n받는 사람: ${v.email}\n제목: ${subject}`)) return;
+    const last = data.reminders.find(r => r.forwarder_id === v.id);
+    if (last && !confirm(`이미 보낸 알림입니다 (${sentText(last)}). 한 번 더 보낼까요?`)) return;
+    const sent = await run(async () => {
+      await sendEmailApi(v.email, subject, `<p>${esc(v.name)} 담당자님,</p><p>${monthLabel(month)} 물류비와 인보이스를 제출해 주세요.</p><p><a href="${location.origin}/#/logi-input">물류비 입력 화면 열기</a></p>`, true);
+      await logiSend('POST', `/remind/${month}/sent`, { forwarderId: v.id, receivers: v.email });
+    }, '메일을 보냈습니다.');
+    if (sent) await load();
   }
 
   async function exportFile(type) {
@@ -171,8 +196,8 @@ export async function renderLogiStatusPage(container) {
       if (await run(() => logiSend('POST', `/admin/unlock/${id}/${month}`), '잠금을 해제했습니다.')) await load();
     });
     each('rewrite', id => sendMails([find(id)], `[애터미] ${monthLabel(month)} 물류비 재작성 요청`, `${monthLabel(month)} 물류비 입력 내용을 확인하고 다시 작성해 주세요.`));
-    container.querySelector('#logi-remind').addEventListener('click', () =>
-      sendMails(targets().filter(v => v.status !== 'submitted'), `[애터미] ${monthLabel(month)} 물류비 제출 요청`, `${monthLabel(month)} 물류비와 인보이스를 제출해 주세요.`));
+    each('remind', id => remind(find(id)));
+    each('taxmail', id => openTaxMail({ vendor: conf.vendors.find(v => v.id === id), template: conf.template, month, onSent: () => run(load) }));
     container.querySelector('#logi-sap-file').addEventListener('change', async e => {
       const file = e.target.files[0];
       e.target.value = '';

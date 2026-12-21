@@ -6,7 +6,7 @@ import { COUNTRIES, COUNTRY_NAMES, REGION_OF, EXTRA_ROWS } from './master.js';
 import { defaultCountries } from './defaults.js';
 import { initExtraDB, registerExtra, buildChecks } from './extra.js';
 import { initVendorDB, findVendorByEmail, VENDOR_ROLE } from './vendors.js';
-import { HttpError, fail, lastMonth, checkMonth, getAccess, isReference, hasWarehouseRow, vendorOrder, BROKER_ROW, WAREHOUSE_ROW } from './common.js';
+import { HttpError, fail, lastMonth, checkMonth, getAccess, isReference, hasWarehouseRow, fixedOrder, BROKER_ROW, WAREHOUSE_ROW } from './common.js';
 import iconv from 'iconv-lite';
 
 const TOLERANCE = 100;              // 인보이스 총액과의 허용 차이(원) - 임시 값
@@ -362,7 +362,7 @@ export function createLogisticsRouter({ pool, authenticateToken }) {
       pool.query('SELECT f.submission_id, COUNT(*)::int AS n FROM logi_files f JOIN logi_submissions s ON s.id = f.submission_id WHERE s.month = $1 GROUP BY f.submission_id', [month]),
       pool.query('SELECT * FROM logi_vendor_info')
     ]);
-    vendors.rows.sort(await vendorOrder(pool));
+    vendors.rows.sort(fixedOrder);
     const list = vendors.rows.map(v => {
       const countries = rowsFor(v, assigned.rows.filter(a => a.forwarder_id === v.id).map(a => a.country), infos.rows.find(i => i.forwarder_id === v.id));
       const s = subs.rows.find(x => x.forwarder_id === v.id);
@@ -405,7 +405,8 @@ export function createLogisticsRouter({ pool, authenticateToken }) {
     await seedDefaultCountries(pool); // 새로 등록한 업체도 채운다
     const { list, summary } = await monthOverview(month);
     const { amounts, sapCount } = await exportAmounts(month);
-    res.json({ vendors: list, summary, exportAmounts: amounts, sapCount });
+    const reminders = (await pool.query("SELECT DISTINCT ON (forwarder_id) forwarder_id, by_email, at FROM logi_mail_log WHERE month = $1 AND kind = 'remind' ORDER BY forwarder_id, at DESC", [month])).rows;
+    res.json({ vendors: list, summary, exportAmounts: amounts, sapCount, reminders });
   });
 
   router.get('/admin/vendor/:id/:month', can('status'), async (req, res) => {
@@ -522,7 +523,7 @@ export function createLogisticsRouter({ pool, authenticateToken }) {
     const extras = (await pool.query(
       'SELECT i.name, c.amount::float8 AS amount FROM logi_item_costs c JOIN logi_items i ON i.id = c.item_id WHERE c.month = $1 AND i.include_ratio AND c.amount IS NOT NULL', [month])).rows;
     extras.forEach(e => rows.push([e.name, '기타', month, null, e.amount, 0, e.amount, 0, 0]));
-    return workbookFile(res, `물류비_보고서_${month}.xlsx`, ['country', 'region', 'month', 'export', 'sea_cost', 'air_cost', 'cost', 'sea_bl', 'air_bl'], rows);
+    return workbookFile(res, `물류비_대시보드RAW_${month}.xlsx`, ['country', 'region', 'month', 'export', 'sea_cost', 'air_cost', 'cost', 'sea_bl', 'air_bl'], rows);
   });
 
   registerExtra(router, { pool, authenticateToken });
