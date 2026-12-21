@@ -36,8 +36,6 @@ export async function renderLogiStatusPage(container) {
     const list = targets();
     const others = data.vendors.filter(v => !list.includes(v));
     const countryButton = v => `<button class="btn btn-sm btn-secondary" data-countries="${esc(v.id)}">담당 국가</button>`;
-    const [y, m] = month.split('-').map(Number);
-    const due = new Date(Date.UTC(y, m, 10));
     const pill = { submitted: 'green', draft: 'yellow', none: '' };
     const sum = k => list.filter(v => v.verdict.code !== 'ref').reduce((t, v) => t + (v[k] || 0), 0);
     const notice = v => {
@@ -52,7 +50,6 @@ export async function renderLogiStatusPage(container) {
       <div class="logi-title">
         <h1>월 물류비 제출 현황</h1>
         <input type="month" id="logi-month" class="form-input logi-auto" value="${month}" max="${meta.lastMonth}" aria-label="월 선택">
-        <span class="logi-note" style="margin:0">제출 마감 ${due.toISOString().slice(0, 10)} (${'일월화수목금토'[due.getUTCDay()]})</span>
       </div>
       <div class="logi-stats">
         ${[['제출 완료', s.submitted, `/ ${list.length}곳`], ['작성 중', s.draft, '곳'], ['미제출', s.none, '곳'], ['확인 필요(합계와 인보이스 차이)', s.check, '곳']]

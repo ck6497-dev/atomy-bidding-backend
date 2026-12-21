@@ -965,7 +965,13 @@ app.post('/api/rates/revoke', authenticateToken, requireSuperAdmin, async (req, 
 });
 
 // ─── 월 물류비 API ───────────────────────────────────────────────────────────
-app.use('/api/logi', createLogisticsRouter({ pool, authenticateToken }));
+// 업체 안내 메일: 받는 사람 한 명에게만 (참조 없음)
+const sendVendorMail = (to, subject, html, sender) => emailjs.send(
+  process.env.EMAILJS_SERVICE_ID, process.env.EMAILJS_TEMPLATE_ID,
+  { to_email: to, subject, html_content: html, name: sender, reply_to: sender, cc_emails: '' },
+  { publicKey: process.env.EMAILJS_PUBLIC_KEY, privateKey: process.env.EMAILJS_PRIVATE_KEY }
+);
+app.use('/api/logi', createLogisticsRouter({ pool, authenticateToken, sendMail: sendVendorMail }));
 
 // ─── 정적 파일 서빙 (Render 배포용) ──────────────────────────────────────────
 const __filename = fileURLToPath(import.meta.url);
