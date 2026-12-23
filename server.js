@@ -469,8 +469,13 @@ app.get('/health', (req, res) => {
 });
 
 // ─── 이메일 발송 엔드포인트 (EmailJS 방식) ────────────────────────────────────
+// 월 물류비 메일은 LOGI_EMAILJS_* 값이 있으면 그 발송 계정으로 나간다. 없으면 입찰과 같은 계정
+const mailConfig = logi => {
+  const value = key => (logi && process.env[`LOGI_EMAILJS_${key}`]) || process.env[`EMAILJS_${key}`];
+  return { service: value('SERVICE_ID'), template: value('TEMPLATE_ID'), keys: { publicKey: value('PUBLIC_KEY'), privateKey: value('PRIVATE_KEY') } };
+};
 app.post('/api/send-email', authenticateToken, requireAdmin, async (req, res) => {
-  const { to, subject, html, skipCc } = req.body;
+  const { to, subject, html, skipCc, logi } = req.body;
   if (!to || !subject || !html) return res.status(400).json({ error: '필수 필드가 누락되었습니다.' });
 
   try {
@@ -490,9 +495,10 @@ app.post('/api/send-email', authenticateToken, requireAdmin, async (req, res) =>
         .join(', ');
     }
 
+    const config = mailConfig(logi === true);
     const response = await emailjs.send(
-      process.env.EMAILJS_SERVICE_ID,
-      process.env.EMAILJS_TEMPLATE_ID,
+      config.service,
+      config.template,
       {
         to_email: to,
         subject: subject,
@@ -501,10 +507,7 @@ app.post('/api/send-email', authenticateToken, requireAdmin, async (req, res) =>
         reply_to: senderEmail,
         cc_emails: ccEmails,
       },
-      {
-        publicKey: process.env.EMAILJS_PUBLIC_KEY,
-        privateKey: process.env.EMAILJS_PRIVATE_KEY,
-      }
+      config.keys
     );
 
     console.log(`✅ 이메일 발송 성공: ${to} | status: ${response.status}`);
@@ -966,11 +969,10 @@ app.post('/api/rates/revoke', authenticateToken, requireSuperAdmin, async (req, 
 
 // ─── 월 물류비 API ───────────────────────────────────────────────────────────
 // 업체 안내 메일: 받는 사람 한 명에게만 (참조 없음)
-const sendVendorMail = (to, subject, html, sender) => emailjs.send(
-  process.env.EMAILJS_SERVICE_ID, process.env.EMAILJS_TEMPLATE_ID,
-  { to_email: to, subject, html_content: html, name: sender, reply_to: sender, cc_emails: '' },
-  { publicKey: process.env.EMAILJS_PUBLIC_KEY, privateKey: process.env.EMAILJS_PRIVATE_KEY }
-);
+const sendVendorMail = (to, subject, html, sender) => {
+  const { service, template, keys } = mailConfig(true);
+  return emailjs.send(service, template, { to_email: to, subject, html_content: html, name: sender, reply_to: sender, cc_emails: '' }, keys);
+};
 app.use('/api/logi', createLogisticsRouter({ pool, authenticateToken, sendMail: sendVendorMail }));
 
 // ─── 정적 파일 서빙 (Render 배포용) ──────────────────────────────────────────
