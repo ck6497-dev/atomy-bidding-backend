@@ -22,7 +22,7 @@ export function openTaxMail({ vendor: v, template, month, onSent }) {
     e.target.disabled = true;
     const receivers = v.taxEmails.join(', ');
     try {
-      await sendEmailApi(receivers, subject, `<div style="white-space:pre-wrap">${esc(text)}</div>`, true);
+      await sendEmailApi(receivers, subject, `<div style="white-space:pre-wrap">${esc(text)}</div>`, true, true);
       await logiSend('POST', `/confirm/${month}/mail-sent`, { forwarderId: v.id, receivers });
       showToast('메일을 보냈습니다.');
       closeModal();

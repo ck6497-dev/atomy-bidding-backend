@@ -121,7 +121,7 @@ export async function renderLogiStatusPage(container) {
     await run(async () => {
       for (const v of receivers) {
         for (const to of v.email.split(/[\n,;]+/).map(e => e.trim()).filter(Boolean)) {
-          await sendEmailApi(to, subject, `<p>${esc(v.name)} 담당자님,</p><p>${body}</p><p><a href="${location.origin}/#/logi-input">물류비 입력 화면 열기</a></p>`, true);
+          await sendEmailApi(to, subject, `<p>${esc(v.name)} 담당자님,</p><p>${body}</p><p><a href="${location.origin}/#/logi-input">물류비 입력 화면 열기</a></p>`, true, true);
         }
       }
     }, '메일을 보냈습니다.');
@@ -134,7 +134,7 @@ export async function renderLogiStatusPage(container) {
     const last = data.reminders.find(r => r.forwarder_id === v.id);
     if (last && !confirm(`이미 보낸 알림입니다 (${sentText(last)}). 한 번 더 보낼까요?`)) return;
     const sent = await run(async () => {
-      await sendEmailApi(v.email, subject, `<p>${esc(v.name)} 담당자님,</p><p>${monthLabel(month)} 물류비와 인보이스를 제출해 주세요.</p><p><a href="${location.origin}/#/logi-input">물류비 입력 화면 열기</a></p>`, true);
+      await sendEmailApi(v.email, subject, `<p>${esc(v.name)} 담당자님,</p><p>${monthLabel(month)} 물류비와 인보이스를 제출해 주세요.</p><p><a href="${location.origin}/#/logi-input">물류비 입력 화면 열기</a></p>`, true, true);
       await logiSend('POST', `/remind/${month}/sent`, { forwarderId: v.id, receivers: v.email });
     }, '메일을 보냈습니다.');
     if (sent) await load();
