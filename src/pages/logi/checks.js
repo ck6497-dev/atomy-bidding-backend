@@ -43,12 +43,12 @@ export async function renderChecks(container, me) {
               <tr><td>CO 발행수수료</td><td class="logi-right">${won(item.countries[0].co_fee)}</td></tr><tr><td>수출신고 수수료</td><td class="logi-right">${won(item.countries[0].decl_fee)}</td></tr><tr><td>기타 금액</td><td class="logi-right">${won(item.countries[0].etc_fee)}</td></tr></tbody></table>` : `<table class="logi-table"><thead><tr><th>국가</th><th class="logi-right">${KIND[item.kind]} 비용(원)</th><th class="logi-right">${KIND[item.kind]} B/L</th></tr></thead>
               <tbody>${item.countries.map(c => `<tr><td>${esc(c.country)}</td><td class="logi-right">${won(amount(c))}</td><td class="logi-right">${won(bl(c))}</td></tr>`).join('')}</tbody></table>`}
             <div class="logi-line" style="margin-top:8px"><span>이 업체 전체 합계 ${won(item.total)}원</span>
-              ${Math.abs(item.invoice - item.total) <= meta.tolerance ? '<span class="logi-pill green">인보이스 총액과 일치</span>' : `<span class="logi-pill red">인보이스 총액 ${won(item.invoice)}원과 차이</span>`}</div>
+              ${Math.abs(item.invoice - item.total) <= meta.tolerance ? `<span class="logi-pill green">${isBroker(item) ? '거래명세서' : '인보이스'} 총액과 일치</span>` : `<span class="logi-pill red">${isBroker(item) ? '거래명세서' : '인보이스'} 총액 ${won(item.invoice)}원과 차이</span>`}</div>
           </div>
           ${item.files.map(f => `<div class="logi-box logi-line"><b>${esc(f.filename)}</b><button class="btn btn-sm btn-secondary" data-open="${f.id}" data-name="${esc(f.filename)}">열어 보기</button></div>`).join('')}
           ${item.kind === 'air' ? item.reasons.map(a => `<div class="logi-field"><label>${esc(a.country)} · AIR ${won(a.amount)}원 <span class="logi-pill red">사유 필요</span></label><input class="logi-input" data-reason="${esc(a.country)}" value="${esc(a.reason)}" placeholder="사유를 입력해야 확인했습니다 버튼이 켜집니다"></div>`).join('') : ''}
           ${item.memo ? `<p class="logi-error">메모: ${esc(item.memo)}</p>` : ''}
-          <div class="logi-box"><b>확인 방법</b><div>1. 업체가 보낸 인보이스 또는 세금계산서 메일을 연 뒤 승인 버튼을 누릅니다.</div><div>2. 위 금액이 인보이스와 맞는지 봅니다.</div><div>3. 아래 "확인했습니다"를 누릅니다. 누른 사람과 시각이 기록됩니다.</div></div>
+          <div class="logi-box"><b>확인 방법</b><div>1. 업체가 보낸 ${isBroker(item) ? '거래명세서' : '인보이스'} 또는 세금계산서 메일을 연 뒤 승인 버튼을 누릅니다.</div><div>2. 위 금액이 ${isBroker(item) ? '거래명세서' : '인보이스'}와 맞는지 봅니다.</div><div>3. 아래 "확인했습니다"를 누릅니다. 누른 사람과 시각이 기록됩니다.</div></div>
           <div class="logi-actions">
             <button class="btn btn-primary" data-state="ok">확인했습니다</button>
             <button class="btn btn-secondary" id="logi-later">나중에 하기</button>
