@@ -9,12 +9,16 @@ const FEE_FORMS = {
   warehouse: { title: '1. 물류 운영 위탁 수수료', fields: [['sea_cost', '보관·입출고 등 물류 운영 위탁 수수료 총 합계금액']] }
 };
 const FIELDS = [['sea_cost', '해상 비용(원)'], ['air_cost', 'AIR 비용(원)'], ['sea_bl', '해상 B/L'], ['air_bl', 'AIR B/L']];
-// 관세법인에게는 창 제목과 메뉴 이름을 '관세법인 입력'으로 보여 준다
+// 관세법인과 부산창고에는 창 제목, 메뉴, 화면 제목을 각자 이름으로 보여 준다
+const NAMES = {
+  broker: { menu: '관세법인 입력', heading: '관세법인 수수료' },
+  warehouse: { menu: '부산창고 물류 운영 위탁 수수료 입력', heading: '부산창고 물류 운영 위탁 수수료' }
+};
 const BASE_TITLE = document.title;
-function setTitles(broker) {
-  document.title = broker ? 'Atomy Bidding - 관세법인 입력' : BASE_TITLE;
+function setTitles(fee) {
+  document.title = NAMES[fee] ? `Atomy Bidding - ${NAMES[fee].menu}` : BASE_TITLE;
   const menu = document.querySelector('.sidebar-item[href="#/logi-input"] .sidebar-item-text');
-  if (menu) menu.textContent = broker ? '관세법인 입력' : '월 물류비';
+  if (menu) menu.textContent = NAMES[fee]?.menu || '월 물류비';
 }
 const digits = v => String(v ?? '').replace(/[^\d]/g, '');
 
@@ -49,12 +53,12 @@ export async function renderLogiInputPage(container) {
           </section>`;
 
   function render() {
-    setTitles(data.fee === 'broker');
+    setTitles(data.fee);
     const unused = meta.countries.filter(c => !data.rows.some(r => r.country === c));
     const badge = locked() ? '<span class="logi-pill green">제출 완료 (잠금)</span>' : '<span class="logi-pill yellow">작성 중</span>';
     container.innerHTML = `<div class="logi-page">
       <div class="logi-title">
-        <h1>${monthLabel(month)} ${data.fee === 'broker' ? '관세법인 수수료' : '물류비'} 입력</h1>${badge}
+        <h1>${monthLabel(month)} ${NAMES[data.fee]?.heading || '물류비'} 입력</h1>${badge}
         <span class="logi-push logi-actions"><b>${esc(data.vendor)}</b>
           <input type="month" id="logi-month" class="form-input logi-auto" value="${month}" max="${meta.lastMonth}" aria-label="월 선택"></span>
       </div>
