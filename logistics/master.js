@@ -27,6 +27,9 @@ const rows = `
 0001000150|Atomy Europe GmbH|DE|독일|유럽
 0001000180|Atomy Tijorat LLC|TJ|타지키스탄|CIS
 0101224555|T. GLOBO IMPORTA##O E EXPORTA##O LT|BR|브라질|미주
+||CL|칠레|미주
+||GT|과테말라|미주
+||PA|파나마|미주
 `.trim().split('\n').map(line => {
   const [seller, sellerName, code, country, region] = line.split('|');
   return { seller, sellerName, code, country, region };
