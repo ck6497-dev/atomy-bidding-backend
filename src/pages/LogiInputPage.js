@@ -42,8 +42,8 @@ export async function renderLogiInputPage(container) {
       value="${won(row[field])}" ${locked() ? 'readonly' : ''} aria-label="${esc(row.country)} ${FIELDS[col][1]}"></td>`;
   }
 
-  // 관세사는 인보이스 대신 거래명세서를 받는다
-  const docName = () => data.fee === 'broker' ? '거래명세서' : '인보이스';
+  // 관세사와 부산창고는 인보이스 대신 거래명세서를 받는다
+  const docName = () => data.fee ? '거래명세서' : '인보이스';
 
   // 관세사·물류센터: 국가 표 대신 수수료 칸
   const feeCard = () => `<section class="logi-card">
