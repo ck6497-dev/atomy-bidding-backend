@@ -23,15 +23,15 @@ function showAccounts(accounts) {
 export async function renderVendors(container, me) {
   const meta = await logiGet('/meta');
   const canEdit = me.perms.vendors.includes('e');
-  let list, filter = 'all', draft = null;
-  const blank = () => ({ name: '', type: 'forwarder', logins: [], taxEmails: [], countries: [], memo: '', active: true });
+  let list, members = [], filter = 'all', draft = null;
+  const blank = () => ({ name: '', type: 'forwarder', logins: [], taxEmails: [], countries: [], checkers: [], memo: '', active: true });
   // 저장 전 수정 중인 값
   const open = v => {
-    draft = { ...v, logins: v.logins.map(l => ({ ...l })), tax: v.taxEmails.length ? [...v.taxEmails] : [''], countries: [...v.countries] };
+    draft = { ...v, logins: v.logins.map(l => ({ ...l })), tax: v.taxEmails.length ? [...v.taxEmails] : [''], countries: [...v.countries], checkers: [...(v.checkers || [])] };
     if (!draft.logins.length) draft.logins = [{ email: '' }];
   };
   const load = async keep => {
-    list = await logiGet('/vendors');
+    [list, members] = await Promise.all([logiGet('/vendors'), logiGet('/vendor-members')]);
     const found = list.find(v => v.id === keep || v.name === keep) || list[0];
     open(found || blank());
     render();
@@ -57,6 +57,9 @@ export async function renderVendors(container, me) {
           ${l.shared ? '<div class="logi-sub">입찰과 같은 계정 (비밀번호도 같음)</div>' : l.pending ? '<div class="logi-sub">첫 로그인 전</div>' : ''}`).join('')}
         ${canEdit && d.logins.length < 3 ? '<button class="logi-dashed" id="v-add-login">+ 계정 초대</button>' : ''}
         <div class="logi-note" style="margin:6px 0 0">저장하면 새 계정의 임시 비밀번호가 한 번 보입니다. 초대 메일은 자동으로 가지 않습니다. 주소를 지우고 저장하면 그 계정은 빠집니다.</div></div>`}
+      ${['broker', 'warehouse'].includes(d.type) ? `<div class="logi-field"><span class="logi-label">확인 담당자 (내 확인 목록에서 "확인했습니다"를 누를 사람)</span>
+        <div class="logi-tags">${members.map(m => `<label><input type="checkbox" data-checker="${m.id}" ${d.checkers.includes(m.id) ? 'checked' : ''} ${off}> ${esc(m.name)}</label>`).join('')}</div>
+        ${canEdit ? '<button class="logi-textbtn" id="v-check-all">전체 선택</button>' : ''}</div>` : ''}
       <div class="logi-field"><label for="v-memo">메모</label><input class="logi-input" id="v-memo" value="${esc(d.memo)}" ${off}></div>
       ${canEdit ? `<div class="logi-actions"><button class="btn btn-primary" id="v-save">저장</button>
         ${d.id ? `<button class="btn ${d.active ? 'btn-danger' : 'btn-secondary'}" id="v-toggle">${d.active ? '사용 중지' : '다시 사용'}</button>` : ''}
@@ -143,6 +146,8 @@ export async function renderVendors(container, me) {
     draft.name = q('#v-name').value;
     draft.type = q('#v-type').value;
     draft.memo = q('#v-memo').value;
+    const boxes = [...container.querySelectorAll('[data-checker]')];
+    if (boxes.length) draft.checkers = boxes.filter(b => b.checked).map(b => Number(b.dataset.checker));
     container.querySelectorAll('[data-tax]').forEach(i => { draft.tax[i.dataset.tax] = i.value; });
     container.querySelectorAll('[data-login]').forEach(i => {
       const l = draft.logins[i.dataset.login];
@@ -154,7 +159,8 @@ export async function renderVendors(container, me) {
     keep();
     const payload = {
       name: draft.name, type: draft.type, memo: draft.memo, active,
-      loginEmails: draft.logins.map(l => l.email), taxEmails: draft.tax, countries: draft.countries
+      loginEmails: draft.logins.map(l => l.email), taxEmails: draft.tax, countries: draft.countries,
+      checkers: ['broker', 'warehouse'].includes(draft.type) ? draft.checkers : []
     };
     let result;
     if (await run(async () => { result = await logiSend(draft.id ? 'PUT' : 'POST', draft.id ? `/vendors/${draft.id}` : '/vendors', payload); }, '저장했습니다.')) {
@@ -184,6 +190,7 @@ export async function renderVendors(container, me) {
       let account;
       if (await run(async () => { account = await logiSend('POST', `/vendors/${draft.id}/reset-password`, { email: el.dataset.reset }); })) showAccounts([account]);
     });
+    on('#v-check-all', 'click', () => { keep(); draft.checkers = members.map(m => m.id); render(); });
     on('#v-save', 'click', () => save(draft.active));
     on('#v-invite-all', 'click', () => invite(list));
     on('#v-invite', 'click', () => invite(list.filter(v => v.id === draft.id)));
