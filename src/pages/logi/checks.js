@@ -7,7 +7,8 @@ import { run } from './index.js';
 
 const KIND = { sea: '해상', air: 'AIR' };
 const isBroker = i => i.countries.some(c => c.country === '관세사');
-const kindName = i => isBroker(i) ? '관세' : KIND[i.kind];
+const isWarehouse = i => i.countries.some(c => c.country === '부산항 물류센터');
+const kindName = i => isBroker(i) ? '관세' : isWarehouse(i) ? '수수료' : KIND[i.kind];
 const STATE = { ok: '확인함', wait: '확인 대기', problem: '문제 있음' };
 const monthInput = (month, max) => `<input type="month" class="form-input logi-auto logi-month" value="${month}" max="${max}" aria-label="월 선택">`;
 
@@ -37,8 +38,8 @@ export async function renderChecks(container, me) {
         ${item ? `<section class="logi-card">
           <div class="logi-card-head"><h3>${esc(item.vendor)} · ${kindName(item)}</h3><span class="logi-note" style="margin:0">${monthLabel(month)} · 제출 ${new Date(item.submittedAt).toLocaleString('ko-KR')}</span></div>
           <div class="logi-box">
-            <b>${isBroker(item) ? '수수료 내역' : '내 담당 국가 내역'}</b>
-            ${isBroker(item) ? `<table class="logi-table"><thead><tr><th>항목</th><th class="logi-right">금액(원)</th></tr></thead><tbody>
+            <b>${isBroker(item) || isWarehouse(item) ? '수수료 내역' : '내 담당 국가 내역'}</b>
+            ${isWarehouse(item) ? `<table class="logi-table"><thead><tr><th>항목</th><th class="logi-right">금액(원)</th></tr></thead><tbody><tr><td>물류 운영 위탁 수수료</td><td class="logi-right">${won(item.countries[0].sea_cost)}</td></tr></tbody></table>` : isBroker(item) ? `<table class="logi-table"><thead><tr><th>항목</th><th class="logi-right">금액(원)</th></tr></thead><tbody>
               <tr><td>CO 발행수수료</td><td class="logi-right">${won(item.countries[0].co_fee)}</td></tr><tr><td>수출신고 수수료</td><td class="logi-right">${won(item.countries[0].decl_fee)}</td></tr><tr><td>기타 금액</td><td class="logi-right">${won(item.countries[0].etc_fee)}</td></tr></tbody></table>` : `<table class="logi-table"><thead><tr><th>국가</th><th class="logi-right">${KIND[item.kind]} 비용(원)</th><th class="logi-right">${KIND[item.kind]} B/L</th></tr></thead>
               <tbody>${item.countries.map(c => `<tr><td>${esc(c.country)}</td><td class="logi-right">${won(amount(c))}</td><td class="logi-right">${won(bl(c))}</td></tr>`).join('')}</tbody></table>`}
             <div class="logi-line" style="margin-top:8px"><span>이 업체 전체 합계 ${won(item.total)}원</span>
@@ -116,7 +117,7 @@ export async function renderConfirm(container, me) {
           <td><span class="logi-pill ${v.done ? 'green' : v.submitted ? 'yellow' : ''}">${v.done ? '확인완료' : v.submitted ? `확인 대기 ${v.pending}` : '제출 대기'}</span></td>
           <td>${data.canEdit ? `<button class="btn btn-sm ${v.done && !v.mails.length ? 'btn-primary' : 'btn-secondary'}" data-mail="${esc(v.id)}" ${v.done && v.taxEmails.length ? '' : 'disabled'}>${v.mails.length ? '다시 보내기' : '요청 메일'}</button>` : ''}
             <small class="logi-sub">${!v.taxEmails.length ? '수신 이메일 없음' : v.mails.length ? `발송 ${esc(sentText(v.mails.at(-1)))}` : v.done ? '' : '확인완료 후 가능'}</small></td>
-          <td>${v.submitted ? `${taxBox(v, 'sea', v.type === 'broker' ? '관세' : '해상')}${v.airTotal > 0 ? `<br>${taxBox(v, 'air', '항공')}` : ''}` : '-'}</td>
+          <td>${v.submitted ? `${taxBox(v, 'sea', v.type === 'broker' ? '관세' : v.type === 'warehouse' ? '수수료' : '해상')}${v.airTotal > 0 ? `<br>${taxBox(v, 'air', '항공')}` : ''}` : '-'}</td>
         </tr>`).join('')}</tbody></table></div></section>`;
     container.innerHTML = `
       <div class="logi-title"><h1>내부 확인 현황</h1>${monthInput(month, meta.lastMonth)}

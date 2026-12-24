@@ -6,7 +6,7 @@ import { COUNTRIES, COUNTRY_NAMES, REGION_OF, EXTRA_ROWS } from './master.js';
 import { defaultCountries } from './defaults.js';
 import { initExtraDB, registerExtra, buildChecks } from './extra.js';
 import { initVendorDB, findVendorByEmail, VENDOR_ROLE } from './vendors.js';
-import { HttpError, fail, lastMonth, checkMonth, getAccess, isReference, hasWarehouseRow, fixedOrder, BROKER_ROW, WAREHOUSE_ROW } from './common.js';
+import { HttpError, fail, lastMonth, checkMonth, getAccess, isReference, fixedOrder, BROKER_ROW, WAREHOUSE_ROW } from './common.js';
 import iconv from 'iconv-lite';
 
 const TOLERANCE = 100;              // 인보이스 총액과의 허용 차이(원) - 임시 값
@@ -18,13 +18,12 @@ const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 const ALL_ROWS = [...COUNTRY_NAMES, BROKER_ROW, WAREHOUSE_ROW];
 const order = (a, b) => ALL_ROWS.indexOf(a) - ALL_ROWS.indexOf(b);
 
-// 업체 유형에 따른 입력 행: 관세사는 한 줄, 판토스는 수출창고 줄 추가, 중지·기타 거래처는 대상 아님
-function rowsFor(vendor, assigned, info) {
+// 업체 유형에 따른 입력 행: 관세사와 물류센터(판토스 부산)는 한 줄, 중지·기타 거래처는 대상 아님
+function rowsFor(assigned, info) {
   if (info && (!info.active || info.type === 'other')) return [];
   if (info?.type === 'broker') return [BROKER_ROW];
-  const list = [...assigned].sort(order);
-  if (list.length && hasWarehouseRow(vendor.name)) list.push(WAREHOUSE_ROW);
-  return list;
+  if (info?.type === 'warehouse') return [WAREHOUSE_ROW];
+  return [...assigned].sort(order);
 }
 
 export async function initLogisticsDB(pool) {
@@ -79,6 +78,10 @@ export async function initLogisticsDB(pool) {
     );
   `);
   await initExtraDB(pool);
+  // 판토스 부산 물류는 로그인해서 위탁 수수료를 직접 올린다 (처음 한 번만 유형을 바꾼다)
+  const moved = await pool.query("INSERT INTO logi_settings VALUES ('warehouse_type', 'true') ON CONFLICT DO NOTHING RETURNING key");
+  if (moved.rowCount) await pool.query(`INSERT INTO logi_vendor_info (forwarder_id, type) SELECT id, 'warehouse' FROM logi_vendors WHERE name ~ '판토스.*부산'
+    ON CONFLICT (forwarder_id) DO UPDATE SET type = 'warehouse'`);
   await initVendorDB(pool);
   await seedDefaultCountries(pool);
   console.log('✅ 월 물류비 테이블 준비 완료');
@@ -160,7 +163,8 @@ export function createLogisticsRouter({ pool, authenticateToken, sendMail }) {
     if (!isVendor(req.user)) return res.status(400).json({ error: '업체 계정 전용 화면입니다.' });
     req.vendor = await findVendorByEmail(pool, req.user.email);
     if (!req.vendor) return res.status(404).json({ error: '연결된 업체가 없습니다. 담당자에게 문의해 주세요.' });
-    req.broker = (await pool.query('SELECT type FROM logi_vendor_info WHERE forwarder_id = $1', [req.vendor.id])).rows[0]?.type === 'broker';
+    const type = (await pool.query('SELECT type FROM logi_vendor_info WHERE forwarder_id = $1', [req.vendor.id])).rows[0]?.type;
+    req.fee = ['broker', 'warehouse'].includes(type) ? type : null; // 국가 표 없이 수수료만 입력하는 업체
     next();
   }
 
@@ -169,7 +173,7 @@ export function createLogisticsRouter({ pool, authenticateToken, sendMail }) {
     const vendor = (await db.query('SELECT name FROM logi_vendors WHERE id = $1', [forwarderId])).rows[0] || { name: '' };
     const info = (await db.query('SELECT * FROM logi_vendor_info WHERE forwarder_id = $1', [forwarderId])).rows[0];
     const assigned = (await db.query('SELECT country FROM logi_vendor_countries WHERE forwarder_id = $1', [forwarderId])).rows.map(r => r.country);
-    const countries = rowsFor(vendor, assigned, info);
+    const countries = rowsFor(assigned, info);
     let rows = [], files = [];
     if (s) {
       rows = (await db.query('SELECT * FROM logi_rows WHERE submission_id = $1 ORDER BY position', [s.id])).rows;
@@ -177,8 +181,12 @@ export function createLogisticsRouter({ pool, authenticateToken, sendMail }) {
     }
     rows = rows.map(r => ({ country: r.country, ...Object.fromEntries(FIELDS.map(f => [f, num(r[f])])) }));
     if (!rows.length) rows = countries.map(country => ({ country, sea_cost: null, air_cost: null, sea_bl: null, air_bl: null }));
-    const broker = info?.type === 'broker';
-    if (broker) {
+    const fee = ['broker', 'warehouse'].includes(info?.type) ? info.type : null;
+    if (!fee) rows = rows.filter(r => r.country !== WAREHOUSE_ROW && r.country !== BROKER_ROW);
+    if (fee === 'warehouse') {
+      rows = [rows.find(r => r.country === WAREHOUSE_ROW) || { country: WAREHOUSE_ROW, sea_cost: null, air_cost: null, sea_bl: null, air_bl: null }];
+    }
+    if (fee === 'broker') {
       const saved = s ? (await db.query('SELECT co_fee, decl_fee, etc_fee FROM logi_rows WHERE submission_id = $1 AND country = $2', [s.id, BROKER_ROW])).rows[0] : null;
       const found = rows.find(r => r.country === BROKER_ROW) || { country: BROKER_ROW, sea_cost: null, air_cost: null, sea_bl: null, air_bl: null };
       rows = [{ ...found, co_fee: num(saved?.co_fee), decl_fee: num(saved?.decl_fee), etc_fee: num(saved?.etc_fee) }];
@@ -186,7 +194,7 @@ export function createLogisticsRouter({ pool, authenticateToken, sendMail }) {
     return {
       id: s?.id || null,
       month,
-      broker,
+      fee,
       status: s?.status || 'draft',
       saved: !!s,
       invoice_total: num(s?.invoice_total),
@@ -216,9 +224,13 @@ export function createLogisticsRouter({ pool, authenticateToken, sendMail }) {
     }
   }
 
-  function parseRows(input, broker) {
+  function parseRows(input, fee) {
     if (!Array.isArray(input) || input.length > ALL_ROWS.length) fail(400, '입력 형식이 올바르지 않습니다.');
-    if (broker) {
+    if (fee === 'warehouse') {
+      if (input.length > 1 || input.some(r => r?.country !== WAREHOUSE_ROW)) fail(400, '위탁 수수료 금액만 입력할 수 있습니다.');
+      return [{ country: WAREHOUSE_ROW, sea_cost: toInt(input[0]?.sea_cost, '위탁 수수료') ?? 0, air_cost: 0, sea_bl: 0, air_bl: 0 }];
+    }
+    if (fee === 'broker') {
       if (input.length > 1 || input.some(r => r?.country !== BROKER_ROW)) fail(400, '관세사는 수수료 금액만 입력할 수 있습니다.');
       const co_fee = toInt(input[0]?.co_fee, 'CO 발행수수료') ?? 0;
       const decl_fee = toInt(input[0]?.decl_fee, '수출신고 수수료') ?? 0;
@@ -228,7 +240,7 @@ export function createLogisticsRouter({ pool, authenticateToken, sendMail }) {
     const seen = new Set();
     return input.map(r => {
       const country = String(r?.country || '');
-      if (!ALL_ROWS.includes(country)) fail(400, `국가 목록에 없는 국가입니다: ${country}`);
+      if (!COUNTRY_NAMES.includes(country)) fail(400, `국가 목록에 없는 국가입니다: ${country}`);
       if (seen.has(country)) fail(400, `같은 국가가 두 번 입력되었습니다: ${country}`);
       seen.add(country);
       return { country, ...Object.fromEntries(FIELDS.map(f => [f, toInt(r[f], country) ?? 0])) }; // 빈칸은 0
@@ -258,7 +270,7 @@ export function createLogisticsRouter({ pool, authenticateToken, sendMail }) {
 
   router.put('/my/:month', vendorOnly, async (req, res) => {
     const month = checkMonth(req.params.month);
-    const rows = parseRows(req.body.rows, req.broker);
+    const rows = parseRows(req.body.rows, req.fee);
     const invoice = toInt(req.body.invoice_total, '인보이스 총액');
     await withDraft(req.vendor.id, month, (db, s) => saveRows(db, s.id, rows, invoice));
     res.json({ message: '임시 저장했습니다.' });
@@ -266,13 +278,13 @@ export function createLogisticsRouter({ pool, authenticateToken, sendMail }) {
 
   router.post('/my/:month/submit', vendorOnly, async (req, res) => {
     const month = checkMonth(req.params.month);
-    const rows = parseRows(req.body.rows, req.broker);
+    const rows = parseRows(req.body.rows, req.fee);
     const invoice = toInt(req.body.invoice_total, '인보이스 총액');
     await withDraft(req.vendor.id, month, async (db, s) => {
       if (invoice === null) fail(400, '인보이스 총액을 입력해 주세요.');
       const count = (await db.query('SELECT COUNT(*)::int AS n FROM logi_files WHERE submission_id = $1', [s.id])).rows[0].n;
       if (!count) fail(400, '인보이스 파일을 1개 이상 올려 주세요.');
-      if (!rows.some(r => r.sea_cost + r.air_cost > 0)) fail(400, req.broker ? '수수료 금액을 입력해 주세요.' : '금액을 입력한 국가가 1곳 이상 있어야 합니다.');
+      if (!rows.some(r => r.sea_cost + r.air_cost > 0)) fail(400, req.fee ? '수수료 금액을 입력해 주세요.' : '금액을 입력한 국가가 1곳 이상 있어야 합니다.');
       const sum = rows.reduce((t, r) => t + r.sea_cost + r.air_cost, 0);
       if (verdict(sum, invoice).code !== 'ok') fail(400, `입력 합계와 인보이스 총액이 ${(invoice - sum).toLocaleString('ko-KR')}원 다릅니다.`);
       await saveRows(db, s.id, rows, invoice);
@@ -338,7 +350,7 @@ export function createLogisticsRouter({ pool, authenticateToken, sendMail }) {
   // 엑셀 양식 (담당 국가가 미리 채워짐)
   router.get('/my/:month/template', vendorOnly, async (req, res) => {
     const month = checkMonth(req.params.month);
-    if (req.broker) fail(400, '관세사는 화면에서 직접 입력해 주세요.');
+    if (req.fee) fail(400, '금액은 화면에서 직접 입력해 주세요.');
     const data = await loadSubmission(pool, req.vendor.id, month);
     await workbookFile(res, `물류비_${req.vendor.name}_${month}.xlsx`,
       ['국가', '해상 비용', 'AIR 비용', '해상 B/L', 'AIR B/L'],
@@ -347,7 +359,7 @@ export function createLogisticsRouter({ pool, authenticateToken, sendMail }) {
 
   // 올린 양식은 저장하지 않고 읽은 결과만 돌려준다
   router.post('/my/:month/parse', vendorOnly, express.raw({ type: 'application/octet-stream', limit: MAX_FILE }), async (req, res) => {
-    if (req.broker) fail(400, '관세사는 화면에서 직접 입력해 주세요.');
+    if (req.fee) fail(400, '금액은 화면에서 직접 입력해 주세요.');
     const wb = new ExcelJS.Workbook();
     try { await wb.xlsx.load(req.body); } catch { fail(400, '엑셀(xlsx) 파일을 읽을 수 없습니다.'); }
     const rows = [], errors = [], seen = new Set();
