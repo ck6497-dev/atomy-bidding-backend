@@ -111,12 +111,18 @@ export async function buildChecks(pool, month) {
     const vi = info.find(i => i.forwarder_id === s.forwarder_id);
     const submitted = s.status === 'submitted';
     const items = [];
+    const orphans = []; // 담당자가 지정되지 않은 국가 (전체 보기에서만 쓴다)
     if (submitted) {
       for (const r of mine) {
         for (const [kind, on] of [['sea', r.sea_cost > 0], ['air', r.air_cost > 0 || r.air_bl > 0]]) {
           if (!on) continue;
           const owners = members.filter(m => m.country === r.country);
-          if (!owners.length) unassigned.add(r.country);
+          if (!owners.length) {
+            unassigned.add(r.country);
+            let item = orphans.find(i => i.kind === kind);
+            if (!item) orphans.push(item = { memberId: null, member: '담당자 없음', kind, countries: [], state: 'wait', memo: '', at: null });
+            item.countries.push(r);
+          }
           for (const m of owners) {
             let item = items.find(i => i.memberId === m.id && i.kind === kind);
             if (!item) {
@@ -138,7 +144,7 @@ export async function buildChecks(pool, month) {
       id: s.forwarder_id, name: s.name, type: vi?.type || 'forwarder', submitted, submittedAt: s.submitted_at,
       invoice: s.invoice_total === null ? null : Number(s.invoice_total),
       seaTotal: mine.reduce((t, r) => t + r.sea_cost, 0), airTotal: mine.reduce((t, r) => t + r.air_cost, 0),
-      items, air, pending,
+      items, orphans, air, pending,
       coFee: mine.reduce((t, r) => t + r.co_fee, 0), declFee: mine.reduce((t, r) => t + r.decl_fee, 0), etcFee: mine.reduce((t, r) => t + r.etc_fee, 0),
       done: submitted && !unowned && !pending && air.every(a => a.reason),
       taxEmails: vi?.tax_emails || [],
@@ -373,15 +379,20 @@ export function registerExtra(router, { pool, authenticateToken, sendMail }) {
   router.get('/checks/:month', need('checks'), async (req, res) => {
     const month = checkMonth(req.params.month);
     const me = req.access.member;
-    if (!me) return res.json({ items: [], countries: [], registered: false });
-    const data = await buildChecks(pool, month);
-    const countries = (await q('SELECT country FROM logi_member_countries WHERE member_id = $1 AND from_month <= $2 AND (to_month IS NULL OR to_month >= $2)', [me.id, month])).map(r => r.country);
-    const items = data.vendors.flatMap(v => v.items.filter(i => i.memberId === me.id).map(i => ({
-      forwarderId: v.id, vendor: v.name, kind: i.kind, countries: i.countries, state: i.state, memo: i.memo, at: i.at,
-      submittedAt: v.submittedAt, total: v.seaTotal + v.airTotal, invoice: v.invoice, files: v.files,
-      reasons: i.kind === 'air' ? v.air.filter(a => i.countries.some(c => c.country === a.country)) : []
-    })));
-    res.json({ items, countries, registered: true });
+    if (!me && !(req.access.superAdmin || req.access.perms.team?.includes('e'))) return res.json({ items: [], countries: [], registered: false });
+    // 팀원 관리 권한이 있는 사람(책임자)은 모든 업체를 본다. 확인 처리는 자기 담당 항목만 할 수 있다
+    const all = req.access.superAdmin || !!req.access.perms.team?.includes('e');
+    const data = all ? await confirmBoard(pool, month) : await buildChecks(pool, month);
+    const countries = me ? (await q('SELECT country FROM logi_member_countries WHERE member_id = $1 AND from_month <= $2 AND (to_month IS NULL OR to_month >= $2)', [me.id, month])).map(r => r.country) : [];
+    const items = data.vendors.flatMap(v => {
+      const base = { forwarderId: v.id, vendor: v.name, type: v.type, submittedAt: v.submittedAt, total: v.seaTotal + v.airTotal, invoice: v.invoice, files: v.files || [] };
+      if (all && !v.submitted) return [{ ...base, files: [], kind: 'sea', countries: [], state: 'none', memo: '', reasons: [], member: '', mine: false }];
+      return (all ? [...v.items, ...(v.orphans || [])] : v.items.filter(i => i.memberId === me.id)).map(i => ({
+        ...base, kind: i.kind, countries: i.countries, state: i.state, memo: i.memo, at: i.at, member: i.member, mine: !!me && i.memberId === me.id,
+        reasons: i.kind === 'air' ? v.air.filter(a => i.countries.some(c => c.country === a.country)) : []
+      }));
+    });
+    res.json({ items, countries, all, registered: !!me });
   });
 
   router.post('/checks/:month', need('checks', 'e'), async (req, res) => {
