@@ -493,7 +493,8 @@ export function createLogisticsRouter({ pool, authenticateToken, sendMail }) {
 
     if (type === 'erp') {
       const lines = [['판매처', '판매처명', '국가코드', '국가명', '해상금액', 'Air 금액']];
-      all.forEach(c => lines.push([c.seller, c.sellerName, c.code, c.country, fmt(sums[c.country]?.sea_cost), fmt(sums[c.country]?.air_cost)]));
+      // 판매처 코드가 아직 없는 국가는 금액이 있을 때만 넣는다 (ERP 업로드 형식 유지)
+      all.filter(c => c.seller || EXTRA_ROWS.includes(c) || sums[c.country]?.sea_cost || sums[c.country]?.air_cost).forEach(c => lines.push([c.seller, c.sellerName, c.code, c.country, fmt(sums[c.country]?.sea_cost), fmt(sums[c.country]?.air_cost)]));
       // ERP 는 한글 윈도 글자(CP949)의 탭 구분 파일을 읽는다. UTF-8 로 만들면 글자가 깨진다
       return sendFile(res, `ERP_${month}.XLS`, 'application/octet-stream', iconv.encode(lines.map(l => l.join('\t') + '\r\n').join(''), 'cp949'));
     }
