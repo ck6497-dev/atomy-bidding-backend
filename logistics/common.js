@@ -7,7 +7,6 @@ export const fail = (status, message) => { throw new HttpError(status, message);
 export const BROKER_ROW = '관세사';
 export const WAREHOUSE_ROW = '부산항 물류센터';
 export const isReference = name => String(name).includes('과경'); // 판토스 과경: 참고 항목, 합계 제외
-export const hasWarehouseRow = name => /판토스|pantos/i.test(name) && !/과경|부산/.test(name);
 
 // 지금 작업하는 달 (한국 시간 기준). 지난달 자료의 제출 마감(10일)까지는 지난달, 11일부터는 이번 달
 export function lastMonth() {
@@ -40,8 +39,8 @@ export async function vendorOrder(db) {
   const countriesOf = v => {
     if (v.active === false || v.type === 'other' || isReference(v.name)) return [];
     if (v.type === 'broker') return [BROKER_ROW];
-    const list = assigned.filter(a => a.forwarder_id === v.id).map(a => a.country);
-    return list.length && hasWarehouseRow(v.name) ? [...list, WAREHOUSE_ROW] : list;
+    if (v.type === 'warehouse') return [WAREHOUSE_ROW];
+    return assigned.filter(a => a.forwarder_id === v.id).map(a => a.country);
   };
   const mine = new Map(vendors.map(v => [v.id, countriesOf(v)]));
   const shared = {};

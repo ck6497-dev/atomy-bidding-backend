@@ -21,7 +21,24 @@ const brokerNotice = name => ({
 <p>궁금하신 점은 이 메일로 회신해 주세요. 감사합니다.</p>`
 });
 
-export const noticeMail = (name, broker) => broker ? brokerNotice(name) : ({
+const warehouseNotice = name => ({
+  subject: '[애터미] 월 물류 운영 위탁 수수료 제출 방식 변경 안내 (이메일 → 전용 사이트)',
+  html: `<p>${esc(name)} 담당자님, 안녕하세요. 애터미 물류팀입니다.<br>항상 협조해 주셔서 감사합니다.</p>
+<p><b>월 보관·입출고 등 물류 운영 위탁 수수료</b>를 2026년 12월분부터 전용 사이트에서 받고자 합니다.<br>
+매월 마감 후 <b>가능한 한 빨리</b> 제출 부탁드립니다. 접속 계정은 별도 메일로 보내드립니다.</p>
+<p><b>사용 방법</b></p>
+<ol>
+<li><b>로그인:</b> <a href="${SITE}">${SITE}</a> 에 접속합니다. 처음 로그인하시면 비밀번호를 새로 정해 주세요(6자리 이상).</li>
+<li><b>월 확인:</b> 물류비 입력 화면에서 제출할 월을 확인합니다.</li>
+<li><b>금액:</b> 보관·입출고 등 물류 운영 위탁 수수료 <b>총 합계금액(부가세 포함, 원)</b>을 입력합니다.</li>
+<li><b>인보이스:</b> 인보이스 파일(PDF, 엑셀, JPG, PNG, 20MB 이하)을 올리고 인보이스 총액을 입력합니다.</li>
+<li><b>제출:</b> <b>입력한 금액과 인보이스 총액이 일치해야</b> "제출하기" 버튼이 눌립니다.</li>
+</ol>
+<p>제출 후 고칠 내용이 있으면 화면의 "잠금 해제 요청"을 눌러 주세요.<br>입력하신 내용은 귀사와 애터미 담당자만 볼 수 있습니다.</p>
+<p>궁금하신 점은 이 메일로 회신해 주세요. 감사합니다.</p>`
+});
+
+export const noticeMail = (name, type) => type === 'broker' ? brokerNotice(name) : type === 'warehouse' ? warehouseNotice(name) : ({
   subject: '[애터미] 월 물류비 제출 방식 변경 안내 (이메일 → 전용 사이트)',
   html: `<p>${esc(name)} 담당자님, 안녕하세요. 애터미 물류팀입니다.<br>항상 협조해 주셔서 감사합니다.</p>
 <p>그동안 이메일로 보내 주시던 <b>월 물류비 인보이스와 국가별 금액</b>을 2026년 12월분부터 전용 사이트에서 받고자 합니다.<br>
@@ -61,14 +78,14 @@ export async function inviteVendor({ pool, sendMail, vendorId, notice, account, 
   const fail = message => { throw Object.assign(new Error(message), { status: 400 }); };
   if (!notice && !account) fail('보낼 메일을 골라 주세요.');
   const client = await pool.connect();
-  let name, broker, accounts = [];
+  let name, type, accounts = [];
   try {
     await client.query('BEGIN');
     const v = (await client.query('SELECT v.name, v.emails, i.type, i.tax_emails, i.active FROM logi_vendors v LEFT JOIN logi_vendor_info i ON i.forwarder_id = v.id WHERE v.id = $1', [vendorId])).rows[0];
     if (!v) fail('업체가 없습니다.');
     if (v.active === false || v.type === 'other') fail('중지했거나 로그인하지 않는 업체입니다.');
     name = v.name;
-    broker = v.type === 'broker';
+    type = v.type;
     let logins = v.emails;
     if (!logins.length) {
       const staff = (await client.query('SELECT LOWER(TRIM(email)) AS email FROM users WHERE role NOT IN ($1, $2)', [VENDOR_ROLE, 'forwarder'])).rows.map(r => r.email);
@@ -96,7 +113,7 @@ export async function inviteVendor({ pool, sendMail, vendorId, notice, account, 
   const wait = () => new Promise(r => setTimeout(r, pause)); // 메일 서비스의 초당 발송 제한
   for (const { email, password } of accounts) {
     try {
-      for (const mail of [...(notice ? [noticeMail(name, broker)] : []), ...(account ? [accountMail(name, email, password)] : [])]) {
+      for (const mail of [...(notice ? [noticeMail(name, type)] : []), ...(account ? [accountMail(name, email, password)] : [])]) {
         await sendMail(email, mail.subject, mail.html, sender);
         await wait();
       }

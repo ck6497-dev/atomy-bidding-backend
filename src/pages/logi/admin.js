@@ -5,7 +5,7 @@ import { showToast } from '../../components/Toast.js';
 import { run } from './index.js';
 import { sentText } from './taxMail.js';
 
-const TYPES = { forwarder: '포워더', broker: '관세사', other: '기타 거래처' };
+const TYPES = { forwarder: '포워더', broker: '관세사', warehouse: '물류센터', other: '기타 거래처' };
 
 // 새 계정의 임시 비밀번호는 지금 한 번만 볼 수 있다
 function showAccounts(accounts) {
@@ -48,7 +48,7 @@ export async function renderVendors(container, me) {
         ${d.tax.map((e, i) => `<input class="logi-input" type="email" autocomplete="off" data-tax="${i}" value="${esc(e)}" placeholder="담당자@업체도메인" ${off}>`).join('')}
         ${canEdit && d.tax.length < 3 ? '<button class="logi-dashed" id="v-add-tax">+ 이메일 추가</button>' : ''}
         <div class="logi-note" style="margin:6px 0 0">세금계산서 요청 메일은 입력된 주소 모두에게 함께 보냅니다</div></div>
-      ${d.type === 'broker' ? '' : `<div class="logi-field"><span class="logi-label">기본 입력 국가 (다음 입력 화면부터 반영)</span>
+      ${['broker', 'warehouse'].includes(d.type) ? '' : `<div class="logi-field"><span class="logi-label">기본 입력 국가 (다음 입력 화면부터 반영)</span>
         <div class="logi-tags">${d.countries.map(c => `<span class="logi-pill blue">${c}${canEdit ? `<button data-drop="${c}" aria-label="${c} 빼기">✕</button>` : ''}</span>`).join('') || '<span class="logi-sub">(없음)</span>'}
         ${canEdit ? `<select class="form-select logi-auto logi-tags-add" id="v-add-country" aria-label="국가 추가"><option value="">+ 추가</option>${rest.map(c => `<option>${c}</option>`).join('')}</select>` : ''}</div></div>`}
       ${d.type === 'other' ? '<p class="logi-note">기타 거래처는 로그인하지 않습니다.</p>' : `<div class="logi-field"><span class="logi-label">로그인 계정 (최대 3개)</span>
@@ -78,7 +78,7 @@ export async function renderVendors(container, me) {
           <table class="logi-table"><thead><tr><th>업체</th><th>유형</th><th>기본 입력 국가</th><th>상태</th></tr></thead>
             <tbody>${shown.map(v => `<tr data-pick="${esc(v.id)}" class="${v.id === draft.id ? 'selected' : ''}" tabindex="0">
               <td><b>${esc(v.name)}</b></td><td>${TYPES[v.type]}</td>
-              <td>${v.type === 'broker' ? '관세사' : v.countries.length > 3 ? `${v.countries.slice(0, 3).join(', ')} 외 ${v.countries.length - 3}` : v.countries.join(', ') || '(없음)'}</td>
+              <td>${v.type === 'broker' ? '관세사' : v.type === 'warehouse' ? '위탁 수수료' : v.countries.length > 3 ? `${v.countries.slice(0, 3).join(', ')} 외 ${v.countries.length - 3}` : v.countries.join(', ') || '(없음)'}</td>
               <td><span class="logi-pill ${v.active ? 'green' : ''}">${v.active ? '사용' : '중지'}</span></td></tr>`).join('') || '<tr><td colspan="4">업체가 없습니다.</td></tr>'}</tbody></table>
         </section>
         ${detail()}

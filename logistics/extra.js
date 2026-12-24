@@ -6,7 +6,7 @@ import bcrypt from 'bcrypt';
 import { COUNTRIES, COUNTRY_NAMES, REGION_OF, EXTRA_ROWS } from './master.js';
 import {
   fail, checkMonth, isMonth, prevMonth, lastMonth, isReference, getAccess,
-  MENUS, DEFAULT_PERMS, BROKER_ROW, WAREHOUSE_ROW, vendorOrder, fixedOrder, hasWarehouseRow
+  MENUS, DEFAULT_PERMS, BROKER_ROW, WAREHOUSE_ROW, vendorOrder, fixedOrder
 } from './common.js';
 import { cleanLoginEmails, syncVendorAccounts, resetPassword, resetVendorPassword, tempPassword, VENDOR_ROLE } from './vendors.js';
 import { inviteVendor, noticeMail, accountMail } from './invite.js';
@@ -168,7 +168,7 @@ async function confirmBoard(pool, month) {
     const target = (i?.active ?? true) && i?.type !== 'other';
     if (!target && !found?.submitted) return null;
     let countries = i?.type === 'broker' ? [BROKER_ROW] : assigned.filter(a => a.forwarder_id === v.id).map(a => a.country);
-    if (countries.length && hasWarehouseRow(v.name)) countries = [...countries, WAREHOUSE_ROW];
+    if (i?.type === 'warehouse') countries = [WAREHOUSE_ROW];
     countries = [...countries, ...draftRows.filter(r => r.forwarder_id === v.id).map(r => r.country)];
     const expected = [...new Set(owned.filter(m => countries.includes(m.country)).map(m => m.id))];
     return {
@@ -529,7 +529,7 @@ export function registerExtra(router, { pool, authenticateToken, sendMail }) {
       q("SELECT forwarder_id, by_email, note, at FROM logi_history WHERE action = 'vendor_email' ORDER BY id DESC")
     ]);
     const order = await vendorOrder(pool);
-    const rank = v => ['forwarder', 'broker', 'other'].indexOf(info.find(x => x.forwarder_id === v.id)?.type || 'forwarder');
+    const rank = v => ['forwarder', 'broker', 'warehouse', 'other'].indexOf(info.find(x => x.forwarder_id === v.id)?.type || 'forwarder');
     vendors.sort((a, b) => rank(a) - rank(b) || order(a, b));
     res.json(vendors.map(v => {
       const i = info.find(x => x.forwarder_id === v.id);
@@ -554,7 +554,7 @@ export function registerExtra(router, { pool, authenticateToken, sendMail }) {
     const emails = (req.body.taxEmails || []).map(e => String(e).trim().toLowerCase()).filter(Boolean);
     const countries = [...new Set(req.body.countries || [])];
     if (!name) fail(400, '업체 이름을 입력해 주세요.');
-    if (!['forwarder', 'broker', 'other'].includes(type)) fail(400, '업체 유형을 선택해 주세요.');
+    if (!['forwarder', 'broker', 'warehouse', 'other'].includes(type)) fail(400, '업체 유형을 선택해 주세요.');
     if (emails.length > 3 || emails.some(e => !EMAIL.test(e)) || new Set(emails).size !== emails.length) fail(400, '세금계산서 이메일은 형식에 맞게, 중복 없이 3개까지 입력해 주세요.');
     if (countries.some(c => !COUNTRY_NAMES.includes(c))) fail(400, '국가 목록에 없는 국가가 있습니다.');
     const client = await pool.connect();
@@ -594,14 +594,14 @@ export function registerExtra(router, { pool, authenticateToken, sendMail }) {
   });
   // 안내 메일: 내용 미리보기, 내 주소로 시험, 업체에 발송
   const sample = () => {
-    const broker = noticeMail('(업체명)', true);
-    return [noticeMail('(업체명)'), { ...broker, subject: `${broker.subject} (관세사용)` }, accountMail('(업체명)', '담당자@업체주소', '(임시 비밀번호)')];
+    const tagged = (type, tag) => { const mail = noticeMail('(업체명)', type); return { ...mail, subject: `${mail.subject} (${tag})` }; };
+    return [noticeMail('(업체명)'), tagged('broker', '관세사용'), tagged('warehouse', '판토스 부산용'), accountMail('(업체명)', '담당자@업체주소', '(임시 비밀번호)')];
   };
   router.get('/invite-preview', need('vendors'), async (req, res) => res.json(sample()));
   router.post('/invite-test', need('vendors', 'e'), async (req, res) => {
-    const [notice, brokerNotice, account] = sample();
+    const [notice, brokerNotice, warehouseNotice, account] = sample();
     try {
-      for (const mail of [...(req.body.notice !== false ? [notice, brokerNotice] : []), ...(req.body.account !== false ? [account] : [])]) {
+      for (const mail of [...(req.body.notice !== false ? [notice, brokerNotice, warehouseNotice] : []), ...(req.body.account !== false ? [account] : [])]) {
         await sendMail(req.user.email, `[시험] ${mail.subject}`, mail.html, req.user.email);
         await new Promise(r => setTimeout(r, 1100));
       }

@@ -91,7 +91,7 @@ export async function renderExtra(container, me) {
         </table></div>
         ${canEdit ? '<div class="logi-line"><button class="logi-textbtn" id="x-add">+ 항목 추가</button><button class="btn btn-primary" id="x-save">저장</button></div>' : ''}
       </section>
-      <section class="logi-card"><h3>입력 현황</h3><p class="logi-note" style="margin:0">관세사 2곳(세인, 뮤추얼)은 비딩 툴 계정으로 직접 입력합니다. 판토스 수출창고 물류비는 판토스 입력 화면에서 받습니다.</p></section>`;
+      <section class="logi-card"><h3>입력 현황</h3><p class="logi-note" style="margin:0">관세사 2곳(세인, 뮤추얼)은 비딩 툴 계정으로 직접 입력합니다. 판토스 부산 물류의 위탁 수수료는 그 업체 계정에서 직접 입력합니다.</p></section>`;
     const each = (sel, type, fn) => container.querySelectorAll(sel).forEach(el => el.addEventListener(type, () => fn(el)));
     const save = () => logiSend('PUT', `/extra/${month}`, { items });
     excelGrid(container, (target, value) => { target.value = value; target.dispatchEvent(new Event('input')); });
