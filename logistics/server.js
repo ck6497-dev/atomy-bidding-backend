@@ -17,6 +17,7 @@ const FIELDS = ['sea_cost', 'air_cost', 'sea_bl', 'air_bl'];
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const ALL_ROWS = [...COUNTRY_NAMES, BROKER_ROW, WAREHOUSE_ROW];
 const order = (a, b) => ALL_ROWS.indexOf(a) - ALL_ROWS.indexOf(b);
+const docName = req => req.fee === 'broker' ? '거래명세서' : '인보이스'; // 관세사는 거래명세서를 올린다
 
 // 업체 유형에 따른 입력 행: 관세사와 물류센터(판토스 부산)는 한 줄, 중지·기타 거래처는 대상 아님
 function rowsFor(assigned, info) {
@@ -271,7 +272,7 @@ export function createLogisticsRouter({ pool, authenticateToken, sendMail }) {
   router.put('/my/:month', vendorOnly, async (req, res) => {
     const month = checkMonth(req.params.month);
     const rows = parseRows(req.body.rows, req.fee);
-    const invoice = toInt(req.body.invoice_total, '인보이스 총액');
+    const invoice = toInt(req.body.invoice_total, `${docName(req)} 총액`);
     await withDraft(req.vendor.id, month, (db, s) => saveRows(db, s.id, rows, invoice));
     res.json({ message: '임시 저장했습니다.' });
   });
@@ -279,14 +280,14 @@ export function createLogisticsRouter({ pool, authenticateToken, sendMail }) {
   router.post('/my/:month/submit', vendorOnly, async (req, res) => {
     const month = checkMonth(req.params.month);
     const rows = parseRows(req.body.rows, req.fee);
-    const invoice = toInt(req.body.invoice_total, '인보이스 총액');
+    const invoice = toInt(req.body.invoice_total, `${docName(req)} 총액`);
     await withDraft(req.vendor.id, month, async (db, s) => {
-      if (invoice === null) fail(400, '인보이스 총액을 입력해 주세요.');
+      if (invoice === null) fail(400, `${docName(req)} 총액을 입력해 주세요.`);
       const count = (await db.query('SELECT COUNT(*)::int AS n FROM logi_files WHERE submission_id = $1', [s.id])).rows[0].n;
-      if (!count) fail(400, '인보이스 파일을 1개 이상 올려 주세요.');
+      if (!count) fail(400, `${docName(req)} 파일을 1개 이상 올려 주세요.`);
       if (!rows.some(r => r.sea_cost + r.air_cost > 0)) fail(400, req.fee ? '수수료 금액을 입력해 주세요.' : '금액을 입력한 국가가 1곳 이상 있어야 합니다.');
       const sum = rows.reduce((t, r) => t + r.sea_cost + r.air_cost, 0);
-      if (verdict(sum, invoice).code !== 'ok') fail(400, `입력 합계와 인보이스 총액이 ${(invoice - sum).toLocaleString('ko-KR')}원 다릅니다.`);
+      if (verdict(sum, invoice).code !== 'ok') fail(400, `입력 합계와 ${docName(req)} 총액이 ${(invoice - sum).toLocaleString('ko-KR')}원 다릅니다.`);
       await saveRows(db, s.id, rows, invoice);
       await db.query("UPDATE logi_submissions SET status = 'submitted', submitted_at = NOW(), unlock_requested = FALSE WHERE id = $1", [s.id]);
       // 다시 제출하면 내부 확인은 처음부터

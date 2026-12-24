@@ -31,6 +31,9 @@ export async function renderLogiInputPage(container) {
       value="${won(row[field])}" ${locked() ? 'readonly' : ''} aria-label="${esc(row.country)} ${FIELDS[col][1]}"></td>`;
   }
 
+  // 관세사는 인보이스 대신 거래명세서를 받는다
+  const docName = () => data.fee === 'broker' ? '거래명세서' : '인보이스';
+
   // 관세사·물류센터: 국가 표 대신 수수료 칸
   const feeCard = () => `<section class="logi-card">
             <div class="logi-card-head"><h3>${FEE_FORMS[data.fee].title}</h3><span class="logi-note" style="margin:0">부가세 포함 금액, 원 단위</span></div>
@@ -73,7 +76,7 @@ export async function renderLogiInputPage(container) {
           </section>`}
 
           <section class="logi-card">
-            <div class="logi-card-head"><h3>2. 인보이스 업로드</h3><span class="logi-note" style="margin:0">세금계산서가 아니라 <b>인보이스</b>를 올려 주세요</span></div>
+            <div class="logi-card-head"><h3>2. ${docName()} 업로드</h3><span class="logi-note" style="margin:0">세금계산서가 아니라 <b>${docName()}</b>를 올려 주세요</span></div>
             <p class="logi-note">업체별 폴더에 자동으로 저장되며, 다른 업체는 볼 수 없습니다.</p>
             ${data.files.map(f => `<div class="logi-file">
               <div><button class="logi-link" data-open="${f.id}" data-name="${esc(f.filename)}"><b>${esc(f.filename)}</b></button>
@@ -84,7 +87,7 @@ export async function renderLogiInputPage(container) {
             </div>`).join('')}
             ${locked() ? '' : `<label class="logi-drop" id="logi-drop">PDF 또는 이미지를 여기로 끌어 놓거나 파일을 선택하세요<br><small>PDF, 엑셀, JPG, PNG · 파일당 20MB 이하</small>
               <input type="file" id="logi-files" multiple accept=".pdf,.xlsx,.xls,.jpg,.jpeg,.png" hidden></label>`}
-            <div class="logi-field"><label for="logi-invoice">인보이스 총액(부가세 포함, 원)</label>
+            <div class="logi-field"><label for="logi-invoice">${docName()} 총액(부가세 포함, 원)</label>
               <input id="logi-invoice" class="logi-input logi-right" inputmode="numeric" value="${won(data.invoice_total)}" ${locked() ? 'readonly' : ''}></div>
           </section>
         </div>
@@ -116,13 +119,13 @@ export async function renderLogiInputPage(container) {
     const diff = data.invoice_total === null ? null : data.invoice_total - sum;
     const match = diff !== null && Math.abs(diff) <= meta.tolerance;
     const checks = [
-      ['인보이스 업로드', data.files.length > 0],
+      [`${docName()} 업로드`, data.files.length > 0],
       [data.fee ? '수수료 금액 입력' : '금액을 입력한 국가 1곳 이상', data.rows.some(r => Number(r.sea_cost || 0) + Number(r.air_cost || 0) > 0)],
-      ['입력 합계와 인보이스 총액 일치', match]
+      [`입력 합계와 ${docName()} 총액 일치`, match]
     ];
     container.querySelector('#logi-check').innerHTML = `
       <div class="logi-line"><span>${data.fee ? '수수료 합계' : '국가별 합계'}</span><b>${won(sum)}원</b></div>
-      <div class="logi-line"><span>인보이스 총액</span><b>${data.invoice_total === null ? '-' : won(data.invoice_total) + '원'}</b></div>
+      <div class="logi-line"><span>${docName()} 총액</span><b>${data.invoice_total === null ? '-' : won(data.invoice_total) + '원'}</b></div>
       <div class="logi-line logi-diff ${diff === null ? '' : match ? 'ok' : 'bad'}"><span>차이</span><span>${diff === null ? '-' : `${won(diff)}원 · ${match ? '일치' : '확인 필요'}`}</span></div>
       <ul class="logi-checklist">${checks.map(([t, ok]) => `<li class="${ok ? 'logi-ok' : ''}">${ok ? '✔' : '○'} ${t}</li>`).join('')}</ul>`;
     const submit = container.querySelector('#logi-submit');
