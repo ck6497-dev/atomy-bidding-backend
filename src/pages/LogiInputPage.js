@@ -4,6 +4,7 @@ import { logiGet, logiSend, logiUpload, logiDownload, esc, won, monthLabel } fro
 import { showToast } from '../components/Toast.js';
 import { excelGrid } from './logi/grid.js';
 
+const FEES = [['co_fee', 'CO 발행수수료 합계'], ['decl_fee', '수출신고 수수료 합계'], ['etc_fee', '기타 금액']];
 const FIELDS = [['sea_cost', '해상 비용(원)'], ['air_cost', 'AIR 비용(원)'], ['sea_bl', '해상 B/L'], ['air_bl', 'AIR B/L']];
 const digits = v => String(v ?? '').replace(/[^\d]/g, '');
 
@@ -27,6 +28,13 @@ export async function renderLogiInputPage(container) {
       value="${won(row[field])}" ${locked() ? 'readonly' : ''} aria-label="${esc(row.country)} ${FIELDS[col][1]}"></td>`;
   }
 
+  // 관세사: 국가 표 대신 수수료 두 칸
+  const feeCard = () => `<section class="logi-card">
+            <div class="logi-card-head"><h3>1. 기타 비용</h3><span class="logi-note" style="margin:0">부가세 포함 금액, 원 단위</span></div>
+            ${FEES.map(([f, label]) => `<div class="logi-field"><label for="logi-${f}">${label}(원)</label>
+              <input id="logi-${f}" data-fee="${f}" class="logi-input logi-right" inputmode="numeric" value="${won(data.rows[0][f])}" ${locked() ? 'readonly' : ''}></div>`).join('')}
+          </section>`;
+
   function render() {
     const unused = meta.countries.filter(c => !data.rows.some(r => r.country === c));
     const badge = locked() ? '<span class="logi-pill green">제출 완료 (잠금)</span>' : '<span class="logi-pill yellow">작성 중</span>';
@@ -38,7 +46,7 @@ export async function renderLogiInputPage(container) {
       </div>
       <div class="logi-layout">
         <div>
-          <section class="logi-card">
+          ${data.broker ? feeCard() : `<section class="logi-card">
             <div class="logi-card-head"><h3>1. 국가별 금액</h3><span class="logi-note" style="margin:0">부가세 포함 금액, 원 단위</span></div>
             <p class="logi-note">담당 국가가 미리 나와 있습니다. 해당 없는 국가는 비워 두면 0으로 저장됩니다. 국가는 목록에서 고르기 때문에 이름을 잘못 적을 일이 없습니다.</p>
             <div class="logi-guide"><b>엑셀처럼 입력</b><span>↓ 또는 Enter 아래 칸</span><span>→ ← 옆 칸</span><span>엑셀에서 복사해 붙여넣기 가능</span><span>숫자만 입력, 쉼표는 자동</span>
@@ -59,7 +67,7 @@ export async function renderLogiInputPage(container) {
             </div>
             <div id="logi-errors" class="logi-error"></div>
             ${locked() ? '' : `<select id="logi-add" class="logi-textbtn" aria-label="국가 추가"><option value="">+ 국가 추가</option>${unused.map(c => `<option>${c}</option>`).join('')}</select>`}
-          </section>
+          </section>`}
 
           <section class="logi-card">
             <div class="logi-card-head"><h3>2. 인보이스 업로드</h3><span class="logi-note" style="margin:0">세금계산서가 아니라 <b>인보이스</b>를 올려 주세요</span></div>
@@ -96,8 +104,8 @@ export async function renderLogiInputPage(container) {
   // 합계·차이·제출 버튼을 입력 즉시 다시 계산
   function update() {
     const total = f => data.rows.reduce((t, r) => t + Number(r[f] || 0), 0);
-    FIELDS.forEach(([f]) => { container.querySelector(`[data-total="${f}"]`).textContent = won(total(f)); });
-    data.rows.forEach((r, i) => {
+    if (!data.broker) FIELDS.forEach(([f]) => { container.querySelector(`[data-total="${f}"]`).textContent = won(total(f)); });
+    if (!data.broker) data.rows.forEach((r, i) => {
       const warn = (r.sea_cost > 0 && r.sea_bl === 0) || (r.air_cost > 0 && r.air_bl === 0);
       container.querySelector(`[data-warn="${i}"]`).textContent = warn ? '⚠️ 금액이 있는데 B/L이 0' : '';
     });
@@ -106,11 +114,11 @@ export async function renderLogiInputPage(container) {
     const match = diff !== null && Math.abs(diff) <= meta.tolerance;
     const checks = [
       ['인보이스 업로드', data.files.length > 0],
-      ['금액을 입력한 국가 1곳 이상', data.rows.some(r => Number(r.sea_cost || 0) + Number(r.air_cost || 0) > 0)],
+      [data.broker ? '수수료 금액 입력' : '금액을 입력한 국가 1곳 이상', data.rows.some(r => Number(r.sea_cost || 0) + Number(r.air_cost || 0) > 0)],
       ['입력 합계와 인보이스 총액 일치', match]
     ];
     container.querySelector('#logi-check').innerHTML = `
-      <div class="logi-line"><span>국가별 합계</span><b>${won(sum)}원</b></div>
+      <div class="logi-line"><span>${data.broker ? '수수료 합계' : '국가별 합계'}</span><b>${won(sum)}원</b></div>
       <div class="logi-line"><span>인보이스 총액</span><b>${data.invoice_total === null ? '-' : won(data.invoice_total) + '원'}</b></div>
       <div class="logi-line logi-diff ${diff === null ? '' : match ? 'ok' : 'bad'}"><span>차이</span><span>${diff === null ? '-' : `${won(diff)}원 · ${match ? '일치' : '확인 필요'}`}</span></div>
       <ul class="logi-checklist">${checks.map(([t, ok]) => `<li class="${ok ? 'logi-ok' : ''}">${ok ? '✔' : '○'} ${t}</li>`).join('')}</ul>`;
@@ -123,6 +131,11 @@ export async function renderLogiInputPage(container) {
     const value = clean === '' ? null : Number(clean);
     input.value = won(value);
     if (input.id === 'logi-invoice') data.invoice_total = value;
+    else if (input.dataset.fee) {
+      const row = data.rows[0];
+      row[input.dataset.fee] = value;
+      row.sea_cost = FEES.reduce((t, [f]) => t + (row[f] || 0), 0);
+    }
     else data.rows[input.dataset.row][input.dataset.field] = value;
     dirty = true;
   }
@@ -177,7 +190,7 @@ export async function renderLogiInputPage(container) {
       run(load);
     });
 
-    container.querySelectorAll('input.logi-g, #logi-invoice').forEach(input =>
+    container.querySelectorAll('input.logi-g, [data-fee], #logi-invoice').forEach(input =>
       input.addEventListener('input', () => { setValue(input, input.value); update(); }));
     excelGrid(container, (target, value) => { setValue(target, value); update(); });
     container.querySelectorAll('[data-replace]').forEach(input => input.addEventListener('change', async () => {

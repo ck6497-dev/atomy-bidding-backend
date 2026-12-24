@@ -155,10 +155,11 @@ export async function renderLogiStatusPage(container) {
       const d = await logiGet(`/admin/vendor/${vendor.id}/${month}`);
       const body = showModal({
         title: `${esc(vendor.name)} · ${monthLabel(month)}`,
-        content: `<div class="logi-scroll"><table class="data-table logi-table">
+        content: `${d.broker ? `<table class="data-table logi-table"><thead><tr><th>항목</th><th>금액(원)</th></tr></thead><tbody>
+            <tr><td>CO 발행수수료</td><td class="logi-right">${won(d.rows[0].co_fee)}</td></tr><tr><td>수출신고 수수료</td><td class="logi-right">${won(d.rows[0].decl_fee)}</td></tr><tr><td>기타 금액</td><td class="logi-right">${won(d.rows[0].etc_fee)}</td></tr></tbody></table>` : `<div class="logi-scroll"><table class="data-table logi-table">
             <thead><tr><th>국가</th><th>해상 비용</th><th>AIR 비용</th><th>해상 B/L</th><th>AIR B/L</th></tr></thead>
             <tbody>${d.saved ? d.rows.map(r => `<tr><td>${esc(r.country)}</td><td class="logi-right">${won(r.sea_cost)}</td><td class="logi-right">${won(r.air_cost)}</td><td class="logi-right">${won(r.sea_bl)}</td><td class="logi-right">${won(r.air_bl)}</td></tr>`).join('') : '<tr><td colspan="5">입력한 내용이 없습니다.</td></tr>'}</tbody>
-          </table></div>
+          </table></div>`}
           <ul class="logi-files">${d.files.map(f => `<li><button class="logi-link" data-open="${f.id}" data-name="${esc(f.filename)}">${esc(f.filename)}</button></li>`).join('')}</ul>`
       });
       body.querySelectorAll('[data-open]').forEach(b => b.addEventListener('click', () =>
