@@ -10,6 +10,7 @@ import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
 import { createLogisticsRouter, initLogisticsDB } from './logistics/server.js';
 import { findVendorByEmail } from './logistics/vendors.js';
+import { ensureUsageTable, recordUsage, registerUsageRoutes } from './usage.js';
 
 dotenv.config();
 
@@ -233,6 +234,7 @@ async function initDB() {
       -- Supabase 공개 API로는 읽지 못하게 잠금 (서버는 테이블 소유자라 영향 없음)
       ALTER TABLE rate_history ENABLE ROW LEVEL SECURITY;
     `);
+    await ensureUsageTable(client);
     console.log('✅ DB 초기화 완료 - 모든 테이블이 준비되었습니다.');
     await initLogisticsDB(client);
     
@@ -345,6 +347,7 @@ app.post('/api/login', rateLimitLogin, async (req, res) => {
     }
 
     const token = jwt.sign({ id: user.id, email: user.email, role: user.role }, JWT_SECRET, { expiresIn: '12h' });
+    recordUsage(pool, 'login', { email: user.email, role: user.role });
     const userInfo = { id: user.id, email: user.email, role: user.role };
     if (user.role === 'forwarder') {
       const fw = await findForwarderIdByEmail(pool, user.email);
@@ -406,6 +409,7 @@ app.post('/api/set-password', rateLimitLogin, async (req, res) => {
     const result = await pool.query('SELECT * FROM users WHERE LOWER(TRIM(email)) = LOWER(TRIM($1))', [email]);
     const user = result.rows[0];
     const token = jwt.sign({ id: user.id, email: user.email, role: user.role }, JWT_SECRET, { expiresIn: '12h' });
+    recordUsage(pool, 'login', { email: user.email, role: user.role });
     const userInfo = { id: user.id, email: user.email, role: user.role };
     if (user.role === 'forwarder') {
       const fw = await findForwarderIdByEmail(pool, user.email);
@@ -530,6 +534,8 @@ app.post('/api/send-email', authenticateToken, requireAdmin, async (req, res) =>
       config.keys
     );
 
+    // 월 물류비 메일은 입찰 사용 현황에서 제외
+    if (logi !== true) recordUsage(pool, 'mail', { email: senderEmail, role: req.user.role });
     console.log(`✅ 이메일 발송 성공: ${to} | status: ${response.status}`);
     res.status(200).json({ message: '이메일 발송 완료' });
   } catch (error) {
@@ -1031,7 +1037,8 @@ app.post('/api/rates/submit', authenticateToken, async (req, res) => {
       return res.status(409).json({ error: '마감된 입찰은 제출할 수 없습니다.' });
     }
     
-    if (!state.submitted.includes(forwarderId)) {
+    const isNewSubmit = !state.submitted.includes(forwarderId);
+    if (isNewSubmit) {
       await client.query(
         'UPDATE biddings SET submitted_forwarders = $1, correction_forwarders = $2 WHERE id = $3',
         [JSON.stringify([...state.submitted, forwarderId]), JSON.stringify(state.correcting.filter(id => id !== forwarderId)), biddingId]
@@ -1045,6 +1052,7 @@ app.post('/api/rates/submit', authenticateToken, async (req, res) => {
       );
     }
     await client.query('COMMIT');
+    if (isNewSubmit) recordUsage(pool, 'submit', { email: req.user.email, role: req.user.role, biddingId, forwarderId });
     res.json({ message: '제출 완료' });
   } catch (error) {
     await client.query('ROLLBACK');
@@ -1105,6 +1113,9 @@ const sendVendorMail = (to, subject, html, sender) => {
   return emailjs.send(service, template, { to_email: to, subject, html_content: html, name: sender, reply_to: sender, cc_emails: '' }, keys);
 };
 app.use('/api/logi', createLogisticsRouter({ pool, authenticateToken, sendMail: sendVendorMail }));
+
+// ─── 사용 현황 API (슈퍼 관리자 전용) ────────────────────────────────────────
+registerUsageRoutes(app, pool, [authenticateToken, requireSuperAdmin]);
 
 // ─── 정적 파일 서빙 (Render 배포용) ──────────────────────────────────────────
 const __filename = fileURLToPath(import.meta.url);

@@ -53,6 +53,7 @@ export function renderSidebar(container) {
     ];
     
     if (session.role === 'super_admin') {
+      menuItems.push({ path: '#/usage', icon: '📈', text: '사용 현황' });
       menuItems.push({ path: '#/admins', icon: '👑', text: '팀원(관리자) 관리' });
     }
   } else if (session.role === 'staff') {

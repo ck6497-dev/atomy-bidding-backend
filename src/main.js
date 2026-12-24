@@ -12,6 +12,7 @@ import { renderRateEntryPage } from './pages/RateEntryPage.js';
 import { renderAdminsPage } from './pages/AdminsPage.js';
 import { renderLogiInputPage } from './pages/LogiInputPage.js';
 import { renderLogiStatusPage } from './pages/LogiStatusPage.js';
+import { renderUsagePage } from './pages/UsagePage.js';
 
 document.addEventListener('DOMContentLoaded', () => {
   // 저장된 테마를 가장 먼저 적용 (화면 깜빡임 방지)
@@ -99,6 +100,7 @@ document.addEventListener('DOMContentLoaded', () => {
   registerRoute('#/bidding', withLayout(renderBiddingPage, 'admin'));
   registerRoute('#/rate-entry', withLayout(renderRateEntryPage, 'forwarder'));
   registerRoute('#/admins', withLayout(renderAdminsPage, 'super_admin'));
+  registerRoute('#/usage', withLayout(renderUsagePage, 'super_admin'));
 
   registerRoute('#/logi-input', withLayout(renderLogiInputPage, 'logi-vendor'));
   registerRoute('#/logi-status', withLayout(renderLogiPage('status', renderLogiStatusPage), 'logi'));

@@ -98,6 +98,11 @@ export async function deleteAdminApi(id) {
   });
 }
 
+// ─── 사용 현황 (슈퍼관리자 전용) ─────────────────────────────────────────────
+export async function getUsageApi(year) {
+  return apiFetch(year ? `/usage?year=${year}` : '/usage');
+}
+
 // ─── ID 생성 유틸 ────────────────────────────────────────────────────────────
 export function generateId() {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) {

@@ -1,0 +1,34 @@
+.usage-controls { display: flex; gap: 0.5rem; align-items: center; }
+.usage-controls select { width: auto; }
+
+.usage-grid { display: grid; gap: 1rem; margin-bottom: 1rem; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
+.usage-grid-charts { grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); }
+
+.usage-tile { padding: 1.1rem 1.25rem; }
+.usage-tile-label { color: var(--text-secondary); font-size: var(--font-sm); }
+.usage-tile-value { color: var(--text-primary); font-size: var(--font-xl); font-weight: 700; margin: 0.25rem 0; }
+.usage-tile-note { color: var(--text-muted); font-size: var(--font-xs); }
+.usage-tile-note input {
+  width: 4.5em;
+  padding: 1px 6px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+}
+
+.usage-chart, .usage-table-card { padding: 1.25rem; }
+.usage-chart h3, .usage-table-card h3 { font-size: var(--font-md); margin-bottom: 0.75rem; }
+.usage-canvas { position: relative; height: 240px; }
+.usage-table-card { margin-bottom: 1rem; }
+.usage-table-wrap { overflow-x: auto; }
+.usage-table-wrap table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.usage-footnote { color: var(--text-muted); font-size: var(--font-xs); line-height: 1.6; }
+
+/* 핵심 숫자 4개는 한 줄에 4개 또는 2개씩 */
+.usage-grid-main { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 1100px) { .usage-grid-main { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.usage-table-wrap th, .usage-table-wrap td { white-space: nowrap; }
+.usage-table-wrap table th, .usage-table-wrap table td { padding: 8px 10px; }
+/* 입찰명은 줄바꿈해서 제출률까지 한 화면에 보이게 */
+.usage-table-wrap table td:nth-child(2) { white-space: normal; word-break: keep-all; min-width: 9em; }
