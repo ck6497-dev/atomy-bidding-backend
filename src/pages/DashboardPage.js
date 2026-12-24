@@ -1,11 +1,13 @@
 import { esc } from '../logiApi.js';
 import { 
   getRoutes, getForwarders, getBiddings, getActiveBidding,
-  getRates, getAllRates
+  getRates, getAllRates, getRateChanges
 } from '../store.js';
 import { downloadCSV, generateCSV } from '../utils/csv.js';
 import { formatCurrency, formatNumber } from '../utils/format.js';
 import { showToast } from '../components/Toast.js';
+import { showNegotiationModal } from '../components/NegotiationModal.js';
+import { buildNegotiation, summarizeNegotiation, priceDiff, rateKey, RATE_FIELDS } from '../utils/negotiation.js';
 import { getRegionLabel } from './RoutesPage.js';
 import { parseManagers, formatManagers, collectManagers } from '../utils/managers.js';
 import { openRouteChartModal } from '../components/RouteChartModal.js';
@@ -50,8 +52,14 @@ export async function renderDashboardPage(container) {
     const currentIdx = currentBidding ? sortedBiddings.findIndex(b => b.id === currentBidding.id) : -1;
     const prevBidding = (currentIdx !== -1 && currentIdx + 1 < sortedBiddings.length) ? sortedBiddings[currentIdx + 1] : null;
 
-    const [ratesByBidding, prevRatesData] = await Promise.all([
+    const [ratesByBidding, rateChanges, prevRatesData] = await Promise.all([
       currentBidding ? getAllRates(currentBidding.id) : [],
+      currentBidding
+        ? getRateChanges(currentBidding.id).catch(e => {
+            console.error('[Dashboard] rate history error:', e);
+            return null;
+          })
+        : [],
       prevBidding
         ? getAllRates(prevBidding.id).catch(e => {
             console.error('[Dashboard] MoM calc error:', e);
@@ -151,13 +159,16 @@ export async function renderDashboardPage(container) {
     }
 
     selectedBiddingId = currentBidding ? currentBidding.id : null;
-    data = { allRoutes, allForwarders, sortedBiddings, currentBidding, prevBidding, ratesByBidding, prevRatesData, stats };
+    const negotiation = buildNegotiation(rateChanges, ratesByBidding);
+    const negotiationSummary = rateChanges === null ? null : summarizeNegotiation(negotiation, allRoutes, allForwarders);
+
+    data = { allRoutes, allForwarders, sortedBiddings, currentBidding, prevBidding, ratesByBidding, prevRatesData, stats, negotiation, negotiationSummary };
     return true;
   }
 
   // 받아둔 데이터에 조회옵션을 적용해 표 내용 만들기 (서버 요청 없음)
   function buildTable() {
-    const { allRoutes, allForwarders, currentBidding, ratesByBidding } = data;
+    const { allRoutes, allForwarders, currentBidding, ratesByBidding, negotiation } = data;
 
     filteredRoutes = allRoutes;
     if (filterManager !== 'all') {
@@ -238,13 +249,20 @@ export async function renderDashboardPage(container) {
           
           const r20 = item.rate.rate_20ft !== undefined && item.rate.rate_20ft !== null && item.rate.rate_20ft !== '' ? formatCurrency(item.rate.rate_20ft) : '-';
           const r40 = item.rate.rate_40ft !== undefined && item.rate.rate_40ft !== null && item.rate.rate_40ft !== '' ? formatCurrency(item.rate.rate_40ft) : '-';
+          // 협상으로 바뀐 가격 표시 (마우스를 올리면 최초가)
+          const entry = negotiation.get(rateKey(item.forwarder.id, route.id));
+          const diffMark = (pair) => {
+            const diff = pair ? priceDiff(pair) : null;
+            if (diff === null) return '';
+            return `<span class="rate-diff ${diff < 0 ? 'down' : 'up'}" title="최초 ${formatCurrency(pair.initial)}">${diff < 0 ? '▼' : '▲'}${formatCurrency(Math.abs(diff))}</span>`;
+          };
           const ttime = item.rate.transit_time ? item.rate.transit_time : '-';
           const remark = item.rate.remark ? item.rate.remark : '';
 
           html += `
             <td class="forwarder-name-cell">${item.forwarder.name}</td>
-            <td class="rate-cell">${r20}</td>
-            <td class="rate-cell">${r40}</td>
+            <td class="rate-cell">${r20}${diffMark(entry?.rate_20ft)}</td>
+            <td class="rate-cell">${r40}${diffMark(entry?.rate_40ft)}</td>
             <td class="rate-cell">${ttime}</td>
             <td class="remark-cell">${remark ? `<span class="remark-text">${esc(remark)}<span class="remark-hover-card">${esc(remark)}</span></span>` : ''}</td>
           </tr>`;
@@ -274,7 +292,7 @@ export async function renderDashboardPage(container) {
 
   // 화면 전체 그리기
   function draw() {
-    const { allRoutes, allForwarders, sortedBiddings, currentBidding, prevBidding, ratesByBidding, prevRatesData, stats } = data;
+    const { allRoutes, allForwarders, sortedBiddings, currentBidding, prevBidding, ratesByBidding, prevRatesData, stats, negotiationSummary } = data;
     const { tableContent, avgLowest20ft } = buildTable();
     const managers = collectManagers(allRoutes);
     const forwarderOptions = [...allForwarders].sort((a, b) => a.name.localeCompare(b.name));
@@ -289,6 +307,23 @@ export async function renderDashboardPage(container) {
       if (b.status === 'closed') return '🔴';
       return '🟡';
     };
+
+    // 협상 성과 카드 문구
+    let negotiationText = '운임 변경 이력을 불러오지 못했습니다.';
+    if (negotiationSummary) {
+      if (negotiationSummary.changed.length === 0) {
+        negotiationText = '가격 변경 내역이 없습니다.';
+      } else {
+        const parts = RATE_FIELDS.map(({ key, label }) => {
+          const f = negotiationSummary.fields[key];
+          return f.loweredRoutes
+            ? `${label} 최저가 <strong>${f.loweredRoutes}개 노선</strong> 인하 <span class="rate-diff down">평균 ▼${formatCurrency(Math.round(f.averageCut))} (${f.averagePercent.toFixed(1)}%)</span>`
+            : `${label} 최저가 인하 없음`;
+        });
+        parts.push(`가격 변경 ${negotiationSummary.changed.length}건`);
+        negotiationText = parts.map(part => `<span class="negotiation-part">${part}</span>`).join('');
+      }
+    }
 
     container.innerHTML = `
       <div class="page-header">
@@ -339,6 +374,14 @@ export async function renderDashboardPage(container) {
           <div id="stat-avg-lowest" class="value">${formatCurrency(avgLowest20ft)}</div>
         </div>
       </div>
+
+      ${currentBidding ? `
+        <div id="card-negotiation" class="stat-card negotiation-card" title="클릭하면 포워더별·노선별 최초가와 최종가를 볼 수 있습니다">
+          <div class="label">🤝 협상 성과 (전체 노선)</div>
+          <div class="negotiation-text">${negotiationText}</div>
+          <span class="negotiation-more">상세보기 🔍</span>
+        </div>
+      ` : ''}
 
       <div class="filter-bar" style="display: flex; gap: 1rem; align-items: center; margin-bottom: 1.5rem; flex-wrap: wrap;">
         <div style="display: flex; align-items: center; gap: 0.5rem;">
@@ -456,13 +499,24 @@ export async function renderDashboardPage(container) {
       });
     }
 
+    const negotiationCard = container.querySelector('#card-negotiation');
+    if (negotiationCard && negotiationSummary) {
+      negotiationCard.addEventListener('click', () => {
+        showNegotiationModal({ bidding: currentBidding, routes: allRoutes, forwarders: allForwarders, summary: negotiationSummary });
+      });
+    }
+
     const downloadBtn = container.querySelector('#btn-download-csv');
     if (downloadBtn) {
       downloadBtn.addEventListener('click', async () => {
         if (!currentBidding) return;
         
         const exportData = [];
-        const allRatesData = await getAllRates(currentBidding.id);
+        const [allRatesData, changes] = await Promise.all([
+          getAllRates(currentBidding.id),
+          getRateChanges(currentBidding.id)
+        ]);
+        const latest = buildNegotiation(changes, allRatesData);
         
         filteredRoutes.forEach(route => {
           const assignedFws = allForwarders.filter(f => f.assigned_routes && f.assigned_routes.includes(route.id));
@@ -479,7 +533,9 @@ export async function renderDashboardPage(container) {
               '20FT': rate.rate_20ft ?? '',
               '40FT': rate.rate_40ft ?? '',
               'T.TIME': rate.transit_time ?? '',
-              REMARK: rate.remark ?? ''
+              REMARK: rate.remark ?? '',
+              '최초 20FT': latest.get(rateKey(f.id, route.id))?.rate_20ft.initial ?? '',
+              '최초 40FT': latest.get(rateKey(f.id, route.id))?.rate_40ft.initial ?? ''
             });
           });
         });

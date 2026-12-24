@@ -191,10 +191,11 @@ export async function submitForwarder(biddingId, forwarderId) {
   });
 }
 
-export async function revokeSubmission(biddingId, forwarderId) {
+// reason: 'negotiation' 가격 협상 | 'correction' 입력 오류 정정
+export async function revokeSubmission(biddingId, forwarderId, reason) {
   return apiFetch('/rates/revoke', {
     method: 'POST',
-    body: JSON.stringify({ biddingId, forwarderId })
+    body: JSON.stringify({ biddingId, forwarderId, reason })
   });
 }
 
@@ -216,6 +217,11 @@ export async function reopenBidding(biddingId, newDeadline) {
 // ─── Rates API ───────────────────────────────────────────────────────────────
 export async function getAllRates(biddingId) {
   return apiFetch(`/rates?biddingId=${biddingId}`);
+}
+
+// 운임 변경 이력 (관리자 전용)
+export async function getRateChanges(biddingId) {
+  return apiFetch(`/rates/changes?biddingId=${biddingId}`);
 }
 
 export async function getRates(biddingId) {

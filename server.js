@@ -212,6 +212,26 @@ async function initDB() {
         remark TEXT,
         updated_at TIMESTAMPTZ DEFAULT NOW()
       );
+
+      -- 제출취하를 '입력 오류 정정' 사유로 한 포워더
+      ALTER TABLE biddings ADD COLUMN IF NOT EXISTS correction_forwarders JSONB DEFAULT '[]';
+
+      -- 운임 변경 이력 (협상 전후 비교용). event: 'save' 저장 / 'submit' 최종제출
+      CREATE TABLE IF NOT EXISTS rate_history (
+        id SERIAL PRIMARY KEY,
+        bidding_id VARCHAR(50) REFERENCES biddings(id) ON DELETE CASCADE,
+        forwarder_id VARCHAR(50),
+        route_id VARCHAR(50) REFERENCES routes(id) ON DELETE CASCADE,
+        rate_20ft NUMERIC,
+        rate_40ft NUMERIC,
+        event VARCHAR(10) NOT NULL,
+        is_correction BOOLEAN NOT NULL DEFAULT FALSE,
+        changed_by VARCHAR(200),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS rate_history_lookup ON rate_history (bidding_id, forwarder_id);
+      -- Supabase 공개 API로는 읽지 못하게 잠금 (서버는 테이블 소유자라 영향 없음)
+      ALTER TABLE rate_history ENABLE ROW LEVEL SECURITY;
     `);
     console.log('✅ DB 초기화 완료 - 모든 테이블이 준비되었습니다.');
     await initLogisticsDB(client);
@@ -848,6 +868,51 @@ app.get('/api/rates', authenticateToken, async (req, res) => {
   }
 });
 
+// 입찰별 운임 변경 이력 (협상 성과 계산용, 관리자 전용)
+app.get('/api/rates/changes', authenticateToken, requireAdmin, async (req, res) => {
+  const { biddingId } = req.query;
+  if (!biddingId) return res.status(400).json({ error: 'biddingId가 필요합니다.' });
+
+  try {
+    const result = await pool.query(
+      `SELECT forwarder_id, route_id, rate_20ft, rate_40ft, event, is_correction, changed_by, created_at
+       FROM rate_history WHERE bidding_id = $1 ORDER BY id`,
+      [biddingId]
+    );
+    res.json(result.rows);
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// ─── 운임 저장/제출 공통 ─────────────────────────────────────────────────────
+// 입찰의 현재 상태 (같은 입찰의 저장·제출·취하가 겹치지 않도록 행 잠금)
+async function getSubmissionState(client, biddingId) {
+  const result = await client.query(
+    `SELECT submitted_forwarders, correction_forwarders,
+            (status = 'active' AND (deadline IS NULL OR deadline + INTERVAL '1 day' > NOW())) AS is_open
+     FROM biddings WHERE id = $1 FOR UPDATE`,
+    [biddingId]
+  );
+  if (result.rows.length === 0) return null;
+  const row = result.rows[0];
+  return {
+    isOpen: row.is_open === true,
+    submitted: Array.isArray(row.submitted_forwarders) ? row.submitted_forwarders : [],
+    correcting: Array.isArray(row.correction_forwarders) ? row.correction_forwarders : []
+  };
+}
+
+const toRate = (value) => (value === '' || value === null || value === undefined) ? null : Number(value);
+
+async function addRateHistory(client, row) {
+  await client.query(
+    `INSERT INTO rate_history (bidding_id, forwarder_id, route_id, rate_20ft, rate_40ft, event, is_correction, changed_by)
+     VALUES ($1, $2, $3, $4, $5, 'save', $6, $7)`,
+    [row.bidding_id, row.forwarder_id, row.route_id, row.rate_20ft, row.rate_40ft, row.is_correction, row.changed_by]
+  );
+}
+
 app.post('/api/rates', authenticateToken, async (req, res) => {
   const { rates } = req.body;
   const rawArray = Array.isArray(rates) ? rates : (rates ? [rates] : (Array.isArray(req.body) ? req.body : []));
@@ -874,19 +939,41 @@ app.post('/api/rates', authenticateToken, async (req, res) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    const contexts = new Map();
     for (const r of ratesArray) {
       const { bidding_id, forwarder_id, route_id, rate_20ft, rate_40ft, transit_time, remark } = r;
       if (!bidding_id || !forwarder_id || !route_id) continue;
+
+      const contextKey = `${bidding_id}|${forwarder_id}`;
+      let context = contexts.get(contextKey);
+      if (!context) {
+        const state = await getSubmissionState(client, bidding_id);
+        // 마감·최종제출 후에는 포워더가 수정할 수 없음
+        if (req.user.role === 'forwarder' && (!state || !state.isOpen || state.submitted.includes(forwarder_id))) {
+          await client.query('ROLLBACK');
+          return res.status(409).json({ error: '마감되었거나 최종제출한 입찰은 수정할 수 없습니다.' });
+        }
+        const recorded = await client.query(
+          'SELECT DISTINCT route_id FROM rate_history WHERE bidding_id = $1 AND forwarder_id = $2',
+          [bidding_id, forwarder_id]
+        );
+        context = {
+          isCorrection: !!state && state.correcting.includes(forwarder_id),
+          recordedRoutes: new Set(recorded.rows.map(row => row.route_id))
+        };
+        contexts.set(contextKey, context);
+      }
       
       const check = await client.query(
-        'SELECT id FROM rates WHERE bidding_id = $1 AND forwarder_id = $2 AND route_id = $3',
+        'SELECT id, rate_20ft, rate_40ft FROM rates WHERE bidding_id = $1 AND forwarder_id = $2 AND route_id = $3',
         [bidding_id, forwarder_id, route_id]
       );
+      const previous = check.rows[0];
       
-      if (check.rows.length > 0) {
+      if (previous) {
         await client.query(
           'UPDATE rates SET rate_20ft = $1, rate_40ft = $2, transit_time = $3, remark = $4, updated_at = NOW() WHERE id = $5',
-          [rate_20ft === '' ? null : rate_20ft, rate_40ft === '' ? null : rate_40ft, transit_time === '' ? null : transit_time, remark || null, check.rows[0].id]
+          [rate_20ft === '' ? null : rate_20ft, rate_40ft === '' ? null : rate_40ft, transit_time === '' ? null : transit_time, remark || null, previous.id]
         );
       } else {
         const id = crypto.randomUUID();
@@ -894,6 +981,21 @@ app.post('/api/rates', authenticateToken, async (req, res) => {
           'INSERT INTO rates (id, bidding_id, forwarder_id, route_id, rate_20ft, rate_40ft, transit_time, remark) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)',
           [id, bidding_id, forwarder_id, route_id, rate_20ft === '' ? null : rate_20ft, rate_40ft === '' ? null : rate_40ft, transit_time === '' ? null : transit_time, remark || null]
         );
+      }
+
+      // 가격이 바뀐 경우에만 이력 기록
+      const prev20 = previous ? toRate(previous.rate_20ft) : null;
+      const prev40 = previous ? toRate(previous.rate_40ft) : null;
+      const next20 = toRate(rate_20ft);
+      const next40 = toRate(rate_40ft);
+      if (prev20 !== next20 || prev40 !== next40) {
+        const key = { bidding_id, forwarder_id, route_id };
+        // 이력 기능 도입 전에 입력된 값은 덮어쓰기 전에 먼저 남김
+        if (previous && !context.recordedRoutes.has(route_id)) {
+          await addRateHistory(client, { ...key, rate_20ft: prev20, rate_40ft: prev40, is_correction: false, changed_by: null });
+        }
+        await addRateHistory(client, { ...key, rate_20ft: next20, rate_40ft: next40, is_correction: context.isCorrection, changed_by: req.user.email });
+        context.recordedRoutes.add(route_id);
       }
     }
     await client.query('COMMIT');
@@ -922,14 +1024,25 @@ app.post('/api/rates/submit', authenticateToken, async (req, res) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const b = await client.query('SELECT submitted_forwarders FROM biddings WHERE id = $1', [biddingId]);
-    if (b.rows.length === 0) throw new Error('입찰을 찾을 수 없습니다.');
+    const state = await getSubmissionState(client, biddingId);
+    if (!state) throw new Error('입찰을 찾을 수 없습니다.');
+    if (req.user.role === 'forwarder' && !state.isOpen) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: '마감된 입찰은 제출할 수 없습니다.' });
+    }
     
-    let arr = b.rows[0].submitted_forwarders || [];
-    if (!Array.isArray(arr)) arr = [];
-    if (!arr.includes(forwarderId)) {
-      arr.push(forwarderId);
-      await client.query('UPDATE biddings SET submitted_forwarders = $1 WHERE id = $2', [JSON.stringify(arr), biddingId]);
+    if (!state.submitted.includes(forwarderId)) {
+      await client.query(
+        'UPDATE biddings SET submitted_forwarders = $1, correction_forwarders = $2 WHERE id = $3',
+        [JSON.stringify([...state.submitted, forwarderId]), JSON.stringify(state.correcting.filter(id => id !== forwarderId)), biddingId]
+      );
+      // 제출 시점의 가격 기록
+      await client.query(
+        `INSERT INTO rate_history (bidding_id, forwarder_id, route_id, rate_20ft, rate_40ft, event, changed_by)
+         SELECT bidding_id, forwarder_id, route_id, rate_20ft, rate_40ft, 'submit', $3::varchar
+         FROM rates WHERE bidding_id = $1 AND forwarder_id = $2`,
+        [biddingId, forwarderId, req.user.email]
+      );
     }
     await client.query('COMMIT');
     res.json({ message: '제출 완료' });
@@ -943,20 +1056,38 @@ app.post('/api/rates/submit', authenticateToken, async (req, res) => {
 });
 
 app.post('/api/rates/revoke', authenticateToken, requireSuperAdmin, async (req, res) => {
-  const { biddingId, forwarderId } = req.body;
+  const { biddingId, forwarderId, reason } = req.body;
   if (!biddingId || !forwarderId) return res.status(400).json({ error: '필수 값이 누락되었습니다.' });
   
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const b = await client.query('SELECT submitted_forwarders FROM biddings WHERE id = $1', [biddingId]);
-    if (b.rows.length === 0) throw new Error('입찰을 찾을 수 없습니다.');
+    const state = await getSubmissionState(client, biddingId);
+    if (!state) throw new Error('입찰을 찾을 수 없습니다.');
+
+    // 이력 기능 도입 전에 제출한 건은 지금 가격이 제출가이므로 남겨둠
+    if (state.submitted.includes(forwarderId)) {
+      await client.query(
+        `INSERT INTO rate_history (bidding_id, forwarder_id, route_id, rate_20ft, rate_40ft, event)
+         SELECT r.bidding_id, r.forwarder_id, r.route_id, r.rate_20ft, r.rate_40ft, 'submit'
+         FROM rates r
+         WHERE r.bidding_id = $1 AND r.forwarder_id = $2
+           AND NOT EXISTS (
+             SELECT 1 FROM rate_history h
+             WHERE h.bidding_id = r.bidding_id AND h.forwarder_id = r.forwarder_id
+               AND h.route_id = r.route_id AND h.event = 'submit'
+           )`,
+        [biddingId, forwarderId]
+      );
+    }
     
-    let arr = b.rows[0].submitted_forwarders || [];
-    if (!Array.isArray(arr)) arr = [];
-    arr = arr.filter(id => id !== forwarderId);
-    
-    await client.query('UPDATE biddings SET submitted_forwarders = $1 WHERE id = $2', [JSON.stringify(arr), biddingId]);
+    const correcting = state.correcting.filter(id => id !== forwarderId);
+    if (reason === 'correction') correcting.push(forwarderId);
+
+    await client.query(
+      'UPDATE biddings SET submitted_forwarders = $1, correction_forwarders = $2 WHERE id = $3',
+      [JSON.stringify(state.submitted.filter(id => id !== forwarderId)), JSON.stringify(correcting), biddingId]
+    );
     await client.query('COMMIT');
     res.json({ message: '제출 취소 완료' });
   } catch (error) {

@@ -18,6 +18,47 @@ export async function renderBiddingPage(container) {
     }
   }
 
+  // 최종제출 취하: 사유에 따라 협상 성과 집계가 달라짐
+  function openRevokeModal(biddingId, forwarderId, forwarderName) {
+    const option = (value, title, help, checked) => `
+      <label style="display:flex; gap:10px; align-items:flex-start; padding:12px; margin:0 0 8px; border:1px solid var(--border-color); border-radius:8px; cursor:pointer;">
+        <input type="radio" name="revoke-reason" value="${value}" ${checked ? 'checked' : ''} style="margin-top:4px;">
+        <span>
+          <strong style="display:block; color:var(--text-primary);">${title}</strong>
+          <span style="color:var(--text-secondary); font-size:var(--font-sm);">${help}</span>
+        </span>
+      </label>`;
+
+    const body = showModal({
+      title: '최종제출 취하',
+      content: `
+        <p style="margin-top:0; color:var(--text-primary);"><strong>${forwarderName}</strong> 포워더가 다시 운임을 수정할 수 있게 됩니다. 사유를 선택해주세요.</p>
+        ${option('negotiation', '가격 협상', '지금 가격은 최초가로 남고, 수정한 만큼 협상 성과로 집계합니다.', true)}
+        ${option('correction', '입력 오류 정정', '고친 가격을 최초가로 보고, 협상 성과에 넣지 않습니다.', false)}
+        <div class="modal-footer" style="margin-top: 1rem; text-align: right;">
+          <button type="button" class="btn btn-outline" id="btn-cancel-revoke">취소</button>
+          <button type="button" class="btn btn-primary" id="btn-confirm-revoke">제출취하</button>
+        </div>
+      `
+    });
+
+    body.querySelector('#btn-cancel-revoke').addEventListener('click', closeModal);
+    const confirmBtn = body.querySelector('#btn-confirm-revoke');
+    confirmBtn.addEventListener('click', async () => {
+      confirmBtn.disabled = true;
+      const reason = body.querySelector('input[name="revoke-reason"]:checked').value;
+      try {
+        await revokeSubmission(biddingId, forwarderId, reason);
+        closeModal();
+        showToast(`'${forwarderName}' 최종제출이 취하되었습니다.`);
+        await render();
+      } catch (err) {
+        confirmBtn.disabled = false;
+        showToast('제출취하 실패: ' + err.message, 'error');
+      }
+    });
+  }
+
   async function render() {
     const canEdit = isSuperAdmin();
     if (canEdit) {
@@ -171,14 +212,10 @@ export async function renderBiddingPage(container) {
 
       // 최종제출 취하 버튼 이벤트
       container.querySelectorAll('.btn-revoke-submission').forEach(btn => {
-        btn.addEventListener('click', async (e) => {
+        btn.addEventListener('click', (e) => {
           const forwarderId = e.currentTarget.dataset.forwarderId;
           const forwarderName = e.currentTarget.dataset.forwarderName;
-          if (confirm(`'${forwarderName}' 포워더의 최종제출을 취하하시겠습니까?\n취하 후에는 포워더가 다시 운임을 수정할 수 있습니다.`)) {
-            await revokeSubmission(activeBidding.id, forwarderId);
-            showToast(`'${forwarderName}' 최종제출이 취하되었습니다.`);
-            await render();
-          }
+          openRevokeModal(activeBidding.id, forwarderId, forwarderName);
         });
       });
 

@@ -170,6 +170,29 @@
   }
 }
 
+/* 협상 성과 */
+.rate-diff { font-size: 0.82em; font-weight: 700; }
+.rate-diff.down { color: var(--success); }
+.rate-diff.up { color: var(--danger); }
+
+/* 표의 가격 칸은 좁으므로 변동액을 가격 아래 줄에 표시 */
+.dashboard-table .rate-cell .rate-diff { display: block; }
+.dashboard-table td.rate-cell { padding-left: 8px; padding-right: 8px; }
+
+.negotiation-card {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  margin-bottom: 1.5rem;
+  cursor: pointer;
+}
+
+.negotiation-card .label { margin-bottom: 0; font-weight: 700; }
+.negotiation-text { flex: 1; display: flex; flex-wrap: wrap; gap: 4px 24px; color: var(--text-primary); font-size: var(--font-sm); }
+.negotiation-part { white-space: nowrap; }
+.negotiation-more { color: var(--accent); font-size: var(--font-sm); font-weight: 700; }
+
 /* 노선 클릭 가능 셀 스타일 */
 .route-clickable {
   cursor: pointer;
