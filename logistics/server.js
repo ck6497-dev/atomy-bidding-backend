@@ -17,7 +17,7 @@ const FIELDS = ['sea_cost', 'air_cost', 'sea_bl', 'air_bl'];
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const ALL_ROWS = [...COUNTRY_NAMES, BROKER_ROW, WAREHOUSE_ROW];
 const order = (a, b) => ALL_ROWS.indexOf(a) - ALL_ROWS.indexOf(b);
-const docName = req => req.fee === 'broker' ? '거래명세서' : '인보이스'; // 관세사는 거래명세서를 올린다
+const docName = req => req.fee ? '거래명세서' : '인보이스'; // 관세사와 부산창고는 거래명세서를 올린다
 
 // 업체 유형에 따른 입력 행: 관세사와 물류센터(판토스 부산)는 한 줄, 중지·기타 거래처는 대상 아님
 function rowsFor(assigned, info) {
