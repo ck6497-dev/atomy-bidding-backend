@@ -52,6 +52,7 @@ export async function initLogisticsDB(pool) {
       position INT NOT NULL DEFAULT 0,
       PRIMARY KEY (submission_id, country)
     );
+    ALTER TABLE logi_rows ADD COLUMN IF NOT EXISTS co_fee BIGINT, ADD COLUMN IF NOT EXISTS decl_fee BIGINT, ADD COLUMN IF NOT EXISTS etc_fee BIGINT;
     CREATE TABLE IF NOT EXISTS logi_files (
       id SERIAL PRIMARY KEY,
       submission_id INT NOT NULL REFERENCES logi_submissions(id) ON DELETE CASCADE,
@@ -159,6 +160,7 @@ export function createLogisticsRouter({ pool, authenticateToken, sendMail }) {
     if (!isVendor(req.user)) return res.status(400).json({ error: '업체 계정 전용 화면입니다.' });
     req.vendor = await findVendorByEmail(pool, req.user.email);
     if (!req.vendor) return res.status(404).json({ error: '연결된 업체가 없습니다. 담당자에게 문의해 주세요.' });
+    req.broker = (await pool.query('SELECT type FROM logi_vendor_info WHERE forwarder_id = $1', [req.vendor.id])).rows[0]?.type === 'broker';
     next();
   }
 
@@ -175,9 +177,16 @@ export function createLogisticsRouter({ pool, authenticateToken, sendMail }) {
     }
     rows = rows.map(r => ({ country: r.country, ...Object.fromEntries(FIELDS.map(f => [f, num(r[f])])) }));
     if (!rows.length) rows = countries.map(country => ({ country, sea_cost: null, air_cost: null, sea_bl: null, air_bl: null }));
+    const broker = info?.type === 'broker';
+    if (broker) {
+      const saved = s ? (await db.query('SELECT co_fee, decl_fee, etc_fee FROM logi_rows WHERE submission_id = $1 AND country = $2', [s.id, BROKER_ROW])).rows[0] : null;
+      const found = rows.find(r => r.country === BROKER_ROW) || { country: BROKER_ROW, sea_cost: null, air_cost: null, sea_bl: null, air_bl: null };
+      rows = [{ ...found, co_fee: num(saved?.co_fee), decl_fee: num(saved?.decl_fee), etc_fee: num(saved?.etc_fee) }];
+    }
     return {
       id: s?.id || null,
       month,
+      broker,
       status: s?.status || 'draft',
       saved: !!s,
       invoice_total: num(s?.invoice_total),
@@ -207,8 +216,15 @@ export function createLogisticsRouter({ pool, authenticateToken, sendMail }) {
     }
   }
 
-  function parseRows(input) {
+  function parseRows(input, broker) {
     if (!Array.isArray(input) || input.length > ALL_ROWS.length) fail(400, '입력 형식이 올바르지 않습니다.');
+    if (broker) {
+      if (input.length > 1 || input.some(r => r?.country !== BROKER_ROW)) fail(400, '관세사는 수수료 금액만 입력할 수 있습니다.');
+      const co_fee = toInt(input[0]?.co_fee, 'CO 발행수수료') ?? 0;
+      const decl_fee = toInt(input[0]?.decl_fee, '수출신고 수수료') ?? 0;
+      const etc_fee = toInt(input[0]?.etc_fee, '기타 금액') ?? 0;
+      return [{ country: BROKER_ROW, sea_cost: co_fee + decl_fee + etc_fee, air_cost: 0, sea_bl: 0, air_bl: 0, co_fee, decl_fee, etc_fee }];
+    }
     const seen = new Set();
     return input.map(r => {
       const country = String(r?.country || '');
@@ -222,8 +238,8 @@ export function createLogisticsRouter({ pool, authenticateToken, sendMail }) {
   async function saveRows(db, submissionId, rows, invoiceTotal) {
     await db.query('DELETE FROM logi_rows WHERE submission_id = $1', [submissionId]);
     for (const [i, r] of rows.entries()) {
-      await db.query('INSERT INTO logi_rows (submission_id, country, sea_cost, air_cost, sea_bl, air_bl, position) VALUES ($1,$2,$3,$4,$5,$6,$7)',
-        [submissionId, r.country, r.sea_cost, r.air_cost, r.sea_bl, r.air_bl, i]);
+      await db.query('INSERT INTO logi_rows (submission_id, country, sea_cost, air_cost, sea_bl, air_bl, position, co_fee, decl_fee, etc_fee) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',
+        [submissionId, r.country, r.sea_cost, r.air_cost, r.sea_bl, r.air_bl, i, r.co_fee ?? null, r.decl_fee ?? null, r.etc_fee ?? null]);
     }
     await db.query('UPDATE logi_submissions SET invoice_total = $1 WHERE id = $2', [invoiceTotal, submissionId]);
   }
@@ -242,7 +258,7 @@ export function createLogisticsRouter({ pool, authenticateToken, sendMail }) {
 
   router.put('/my/:month', vendorOnly, async (req, res) => {
     const month = checkMonth(req.params.month);
-    const rows = parseRows(req.body.rows);
+    const rows = parseRows(req.body.rows, req.broker);
     const invoice = toInt(req.body.invoice_total, '인보이스 총액');
     await withDraft(req.vendor.id, month, (db, s) => saveRows(db, s.id, rows, invoice));
     res.json({ message: '임시 저장했습니다.' });
@@ -250,13 +266,13 @@ export function createLogisticsRouter({ pool, authenticateToken, sendMail }) {
 
   router.post('/my/:month/submit', vendorOnly, async (req, res) => {
     const month = checkMonth(req.params.month);
-    const rows = parseRows(req.body.rows);
+    const rows = parseRows(req.body.rows, req.broker);
     const invoice = toInt(req.body.invoice_total, '인보이스 총액');
     await withDraft(req.vendor.id, month, async (db, s) => {
       if (invoice === null) fail(400, '인보이스 총액을 입력해 주세요.');
       const count = (await db.query('SELECT COUNT(*)::int AS n FROM logi_files WHERE submission_id = $1', [s.id])).rows[0].n;
       if (!count) fail(400, '인보이스 파일을 1개 이상 올려 주세요.');
-      if (!rows.some(r => r.sea_cost + r.air_cost > 0)) fail(400, '금액을 입력한 국가가 1곳 이상 있어야 합니다.');
+      if (!rows.some(r => r.sea_cost + r.air_cost > 0)) fail(400, req.broker ? '수수료 금액을 입력해 주세요.' : '금액을 입력한 국가가 1곳 이상 있어야 합니다.');
       const sum = rows.reduce((t, r) => t + r.sea_cost + r.air_cost, 0);
       if (verdict(sum, invoice).code !== 'ok') fail(400, `입력 합계와 인보이스 총액이 ${(invoice - sum).toLocaleString('ko-KR')}원 다릅니다.`);
       await saveRows(db, s.id, rows, invoice);
@@ -322,6 +338,7 @@ export function createLogisticsRouter({ pool, authenticateToken, sendMail }) {
   // 엑셀 양식 (담당 국가가 미리 채워짐)
   router.get('/my/:month/template', vendorOnly, async (req, res) => {
     const month = checkMonth(req.params.month);
+    if (req.broker) fail(400, '관세사는 화면에서 직접 입력해 주세요.');
     const data = await loadSubmission(pool, req.vendor.id, month);
     await workbookFile(res, `물류비_${req.vendor.name}_${month}.xlsx`,
       ['국가', '해상 비용', 'AIR 비용', '해상 B/L', 'AIR B/L'],
@@ -330,6 +347,7 @@ export function createLogisticsRouter({ pool, authenticateToken, sendMail }) {
 
   // 올린 양식은 저장하지 않고 읽은 결과만 돌려준다
   router.post('/my/:month/parse', vendorOnly, express.raw({ type: 'application/octet-stream', limit: MAX_FILE }), async (req, res) => {
+    if (req.broker) fail(400, '관세사는 화면에서 직접 입력해 주세요.');
     const wb = new ExcelJS.Workbook();
     try { await wb.xlsx.load(req.body); } catch { fail(400, '엑셀(xlsx) 파일을 읽을 수 없습니다.'); }
     const rows = [], errors = [], seen = new Set();

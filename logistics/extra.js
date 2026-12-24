@@ -104,7 +104,7 @@ export async function buildChecks(pool, month) {
   const vendors = subs.map(s => {
     const mine = rows.filter(r => r.submission_id === s.id).map(r => ({
       country: r.country, sea_cost: Number(r.sea_cost || 0), air_cost: Number(r.air_cost || 0),
-      sea_bl: Number(r.sea_bl || 0), air_bl: Number(r.air_bl || 0)
+      sea_bl: Number(r.sea_bl || 0), air_bl: Number(r.air_bl || 0), co_fee: Number(r.co_fee || 0), decl_fee: Number(r.decl_fee || 0), etc_fee: Number(r.etc_fee || 0)
     }));
     const vi = info.find(i => i.forwarder_id === s.forwarder_id);
     const submitted = s.status === 'submitted';
@@ -137,6 +137,7 @@ export async function buildChecks(pool, month) {
       invoice: s.invoice_total === null ? null : Number(s.invoice_total),
       seaTotal: mine.reduce((t, r) => t + r.sea_cost, 0), airTotal: mine.reduce((t, r) => t + r.air_cost, 0),
       items, air, pending,
+      coFee: mine.reduce((t, r) => t + r.co_fee, 0), declFee: mine.reduce((t, r) => t + r.decl_fee, 0), etcFee: mine.reduce((t, r) => t + r.etc_fee, 0),
       done: submitted && !unowned && !pending && air.every(a => a.reason),
       taxEmails: vi?.tax_emails || [],
       mails: mails.filter(m => m.forwarder_id === s.forwarder_id),
@@ -592,12 +593,15 @@ export function registerExtra(router, { pool, authenticateToken, sendMail }) {
     res.json({ message: '저장했습니다.', created: await saveVendor(req, req.params.id, false) });
   });
   // 안내 메일: 내용 미리보기, 내 주소로 시험, 업체에 발송
-  const sample = () => [noticeMail('(업체명)'), accountMail('(업체명)', '담당자@업체주소', '(임시 비밀번호)')];
+  const sample = () => {
+    const broker = noticeMail('(업체명)', true);
+    return [noticeMail('(업체명)'), { ...broker, subject: `${broker.subject} (관세사용)` }, accountMail('(업체명)', '담당자@업체주소', '(임시 비밀번호)')];
+  };
   router.get('/invite-preview', need('vendors'), async (req, res) => res.json(sample()));
   router.post('/invite-test', need('vendors', 'e'), async (req, res) => {
-    const [notice, account] = sample();
+    const [notice, brokerNotice, account] = sample();
     try {
-      for (const mail of [...(req.body.notice !== false ? [notice] : []), ...(req.body.account !== false ? [account] : [])]) {
+      for (const mail of [...(req.body.notice !== false ? [notice, brokerNotice] : []), ...(req.body.account !== false ? [account] : [])]) {
         await sendMail(req.user.email, `[시험] ${mail.subject}`, mail.html, req.user.email);
         await new Promise(r => setTimeout(r, 1100));
       }

@@ -6,6 +6,8 @@ import { showToast } from '../../components/Toast.js';
 import { run } from './index.js';
 
 const KIND = { sea: '해상', air: 'AIR' };
+const isBroker = i => i.countries.some(c => c.country === '관세사');
+const kindName = i => isBroker(i) ? '관세' : KIND[i.kind];
 const STATE = { ok: '확인함', wait: '확인 대기', problem: '문제 있음' };
 const monthInput = (month, max) => `<input type="month" class="form-input logi-auto logi-month" value="${month}" max="${max}" aria-label="월 선택">`;
 
@@ -29,15 +31,16 @@ export async function renderChecks(container, me) {
           <h3>확인할 항목</h3>
           ${data.items.map((i, n) => `<button class="logi-item ${n === selected ? 'active' : ''}" data-n="${n}">
             <b>${esc(i.vendor)}</b><span class="logi-pill ${{ ok: 'green', wait: 'yellow', problem: 'red' }[i.state]}">${STATE[i.state]}</span>
-            <small>${KIND[i.kind]} · ${i.countries.map(c => esc(c.country)).join(', ')}</small></button>`).join('') || '<p class="logi-note">확인할 항목이 없습니다. 업체가 제출하면 생깁니다.</p>'}
+            <small>${kindName(i)} · ${i.countries.map(c => esc(c.country)).join(', ')}</small></button>`).join('') || '<p class="logi-note">확인할 항목이 없습니다. 업체가 제출하면 생깁니다.</p>'}
           <p class="logi-note" style="margin:8px 0 0">내 담당이 아닌 업체와 국가는 이 목록에 나오지 않습니다. AIR가 없는 달에는 AIR 항목이 만들어지지 않습니다.</p>
         </section>
         ${item ? `<section class="logi-card">
-          <div class="logi-card-head"><h3>${esc(item.vendor)} · ${KIND[item.kind]}</h3><span class="logi-note" style="margin:0">${monthLabel(month)} · 제출 ${new Date(item.submittedAt).toLocaleString('ko-KR')}</span></div>
+          <div class="logi-card-head"><h3>${esc(item.vendor)} · ${kindName(item)}</h3><span class="logi-note" style="margin:0">${monthLabel(month)} · 제출 ${new Date(item.submittedAt).toLocaleString('ko-KR')}</span></div>
           <div class="logi-box">
-            <b>내 담당 국가 내역</b>
-            <table class="logi-table"><thead><tr><th>국가</th><th class="logi-right">${KIND[item.kind]} 비용(원)</th><th class="logi-right">${KIND[item.kind]} B/L</th></tr></thead>
-              <tbody>${item.countries.map(c => `<tr><td>${esc(c.country)}</td><td class="logi-right">${won(amount(c))}</td><td class="logi-right">${won(bl(c))}</td></tr>`).join('')}</tbody></table>
+            <b>${isBroker(item) ? '수수료 내역' : '내 담당 국가 내역'}</b>
+            ${isBroker(item) ? `<table class="logi-table"><thead><tr><th>항목</th><th class="logi-right">금액(원)</th></tr></thead><tbody>
+              <tr><td>CO 발행수수료</td><td class="logi-right">${won(item.countries[0].co_fee)}</td></tr><tr><td>수출신고 수수료</td><td class="logi-right">${won(item.countries[0].decl_fee)}</td></tr><tr><td>기타 금액</td><td class="logi-right">${won(item.countries[0].etc_fee)}</td></tr></tbody></table>` : `<table class="logi-table"><thead><tr><th>국가</th><th class="logi-right">${KIND[item.kind]} 비용(원)</th><th class="logi-right">${KIND[item.kind]} B/L</th></tr></thead>
+              <tbody>${item.countries.map(c => `<tr><td>${esc(c.country)}</td><td class="logi-right">${won(amount(c))}</td><td class="logi-right">${won(bl(c))}</td></tr>`).join('')}</tbody></table>`}
             <div class="logi-line" style="margin-top:8px"><span>이 업체 전체 합계 ${won(item.total)}원</span>
               ${Math.abs(item.invoice - item.total) <= meta.tolerance ? '<span class="logi-pill green">인보이스 총액과 일치</span>' : `<span class="logi-pill red">인보이스 총액 ${won(item.invoice)}원과 차이</span>`}</div>
           </div>
@@ -90,7 +93,7 @@ export async function renderConfirm(container, me) {
     const chip = i => {
       const cls = i.state === 'ok' ? 'ok' : i.state === 'problem' ? 'problem' : i.kind === 'air' ? 'air' : 'wait';
       const text = i.state === 'ok' ? '확인' : i.state === 'problem' ? '문제 있음' : i.kind === 'air' ? '확인 대기' : '대기';
-      return `<span class="logi-chip ${cls}" title="${esc(i.memo)}">${KIND[i.kind]} ${text}</span>`;
+      return `<span class="logi-chip ${cls}" title="${esc(i.memo)}">${kindName(i)} ${text}</span>`;
     };
     // 본인 칸에만 "확인했습니다". AIR 사유가 아직 없으면 내 확인 목록에서 적는다
     const mine = (v, i) => {
