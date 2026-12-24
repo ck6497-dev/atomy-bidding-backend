@@ -2,6 +2,7 @@
 import { logiGet, logiSend, logiUpload, logiDownload, esc, won, monthLabel } from '../../logiApi.js';
 import { run } from './index.js';
 import { excelGrid } from './grid.js';
+import { showToast } from '../../components/Toast.js';
 
 const SAP = ['판매처', '판매처명', '국가', '국가명', '월', '수출금액', '해상포워딩 비용', '항공운송 비용', '포워딩 비용 합계', '해상BL 건수', 'AIR BL 건수', '물류비 비율'];
 const VENDOR = ['월', '업체', '구분', '해상', 'AIR', '합계', '해상 B/L', 'AIR B/L'];
@@ -144,6 +145,8 @@ export async function renderData(container, me) {
       <h3>${name}</h3>
       <div class="logi-sub">${d.last ? `마지막으로 올린 자료: ${new Date(d.last.at).toLocaleDateString('ko-KR')} · ${esc(d.last.by_email)}<br>${esc(d.last.filename)}` : '아직 올린 자료가 없습니다.'}</div>
       <div>${range}${won(d.count)}${key === 'packing' ? '개 제품 등록' : '행'}</div>
+      ${d.uploads.length ? `<details><summary class="logi-label">올린 기록 ${d.uploads.length}건</summary>${d.uploads.map(u => `<div class="logi-sub"><b>${new Date(u.at).toLocaleDateString('ko-KR')}</b>${u.period ? ` · 자료 기간 ${esc(u.period)}` : ''}<br>${esc(u.filename)}<br>새 행 ${won(u.added)} · 바뀐 행 ${won(u.changed)} · 같은 행 ${won(u.same)}</div>`).join('')}</details>` : ''}
+      ${d.canEdit && key !== 'packing' ? '<div class="logi-sub">처음에는 전체 기간을, 다음부터는 최근 3개월 파일만 올리면 됩니다. 겹치는 행은 새 값으로 바뀌고 중복되지 않습니다.</div>' : ''}
       ${d.canEdit ? `<label class="btn btn-primary">${label}<input type="file" data-upload="${key}" accept=".xlsx,.csv" hidden></label>` : ''}
       <button class="btn btn-secondary" data-export="${key}">엑셀로 내려받기</button>
       ${d.canEdit && d.last ? `<button class="logi-textbtn logi-error" data-undo="${key}">마지막 업로드 되돌리기</button>` : ''}
@@ -154,7 +157,7 @@ export async function renderData(container, me) {
     if (!preview) return '';
     const chip = (cls, text) => `<span class="logi-pill ${cls}">${text}</span>`;
     return `<section class="logi-card">
-      <div class="logi-card-head"><h3>올리기 미리보기</h3><span class="logi-note" style="margin:0">${title(target)} · ${esc(file.name)}</span>
+      <div class="logi-card-head"><h3>올리기 미리보기</h3><span class="logi-note" style="margin:0">${title(target)} · ${esc(file.name)}${preview.period ? ` · 자료 기간 ${esc(preview.period)}` : ''}</span>
         <span class="logi-push logi-actions"><button class="btn btn-sm btn-primary" id="d-apply">반영</button><button class="btn btn-sm btn-secondary" id="d-cancel">취소</button></span></div>
       <div class="logi-tags">${chip('green', `새 행 ${won(preview.added)}`)}${chip('yellow', `바뀌는 행 ${won(preview.changed)}`)}${chip('', `같은 행 ${won(preview.same)}`)}${chip('red', `오류 ${won(preview.errorCount)}`)}${preview.skipped ? chip('yellow', `이번 달 자료 ${won(preview.skipped)}행은 아직 진행 중이라 건너뜀`) : ''}${chip('blue', `이번 파일에 없는 기존 행 ${won(preview.missing)} (삭제하지 않습니다)`)}</div>
       ${preview.errors.length ? `<p class="logi-error">${preview.errors.map(esc).join('<br>')}<br><small>오류 행은 반영하지 않습니다.</small></p>` : ''}
@@ -209,11 +212,15 @@ export async function renderData(container, me) {
     on('[data-upload]', 'change', el => {
       if (!el.files[0]) return;
       file = el.files[0]; target = el.dataset.upload;
-      run(async () => { preview = await logiUpload(url(''), file); render(); });
+      showToast('파일을 읽는 중입니다. 큰 파일은 1~2분 걸릴 수 있으니 기다려 주세요.', 'info');
+      run(async () => { preview = await logiUpload(url(''), file); render(); container.querySelector('#d-apply')?.scrollIntoView({ block: 'center' }); });
     });
     on('#d-apply', 'click', async () => {
       const old = container.querySelector('#d-old')?.checked ? '&old=1' : '';
+      container.querySelector('#d-apply').disabled = true;
+      showToast('저장하는 중입니다. 창을 닫지 말고 기다려 주세요.', 'info');
       if (await run(() => logiUpload(url(`&apply=1${old}`), file), '반영했습니다.')) await run(load);
+      else render();
     });
     on('#d-cancel', 'click', () => { preview = file = target = null; render(); });
     on('[data-export]', 'click', el => run(() => logiDownload(`/data/${el.dataset.export}/export`, `${el.dataset.export}.xlsx`)));

@@ -2,6 +2,7 @@
 import express from 'express';
 import ExcelJS from 'exceljs';
 import crypto from 'crypto';
+import { Readable } from 'stream';
 import bcrypt from 'bcrypt';
 import { COUNTRIES, COUNTRY_NAMES, REGION_OF, EXTRA_ROWS } from './master.js';
 import {
@@ -73,6 +74,7 @@ export async function initExtraDB(pool) {
     );
     CREATE TABLE IF NOT EXISTS logi_packing (code VARCHAR(100) PRIMARY KEY, data JSONB NOT NULL);
     CREATE TABLE IF NOT EXISTS logi_shipment (code VARCHAR(100) PRIMARY KEY, data JSONB NOT NULL);
+    ALTER TABLE logi_uploads ADD COLUMN IF NOT EXISTS period VARCHAR(30);
     CREATE TABLE IF NOT EXISTS logi_new_products (code VARCHAR(100) PRIMARY KEY, status VARCHAR(20) NOT NULL DEFAULT '신규');
     CREATE TABLE IF NOT EXISTS logi_uploads (
       id SERIAL PRIMARY KEY, tab VARCHAR(10) NOT NULL, filename VARCHAR(255), by_email VARCHAR(200) NOT NULL,
@@ -187,6 +189,21 @@ const HEADER_ALIAS = {
   도착국가: '국가', 선적월: '월', Air포워딩비용: '항공운송비용', '해상B/L건수': '해상BL건수', 'AirB/L건수': 'AIRBL건수', '물류비비중(%)': '물류비비율'
 };
 
+const plain = v => v && typeof v === 'object' && !(v instanceof Date) ? (v.result ?? v.text ?? v.richText?.map(t => t.text).join('') ?? '') : v;
+const BIG_FILE = 1.5 * 1024 * 1024;
+
+async function readBigSheets(buffer) {
+  const reader = new ExcelJS.stream.xlsx.WorkbookReader(Readable.from(buffer),
+    { sharedStrings: 'cache', styles: 'cache', hyperlinks: 'ignore', worksheets: 'emit', entries: 'emit' });
+  const sheets = [];
+  for await (const ws of reader) {
+    const out = [];
+    for await (const row of ws) out.push(Array.from(row.values.slice(1), plain));
+    sheets.push(out);
+  }
+  return sheets;
+}
+
 // 업로드 파일 읽기 (xlsx 또는 CSV). 제목 줄을 찾아 열 이름으로 읽는다
 async function readTable(buffer, filename, required) {
   const sheets = [];
@@ -194,6 +211,8 @@ async function readTable(buffer, filename, required) {
     const text = buffer.toString('utf8').replace(/^﻿/, '');
     sheets.push(text.split(/\r?\n/).map(line => (line.match(/("([^"]|"")*"|[^,]*)(,|$)/g) || [])
       .map(c => c.replace(/,$/, '').replace(/^"|"$/g, '').replace(/""/g, '"'))));
+  } else if (buffer.length > BIG_FILE) {
+    try { sheets.push(...await readBigSheets(buffer)); } catch { fail(400, '엑셀(xlsx) 또는 CSV 파일을 읽을 수 없습니다.'); }
   } else {
     const wb = new ExcelJS.Workbook();
     try { await wb.xlsx.load(buffer); } catch { fail(400, '엑셀(xlsx) 또는 CSV 파일을 읽을 수 없습니다.'); }
@@ -203,7 +222,7 @@ async function readTable(buffer, filename, required) {
         const cells = [];
         row.eachCell({ includeEmpty: true }, (cell, n) => {
           const v = cell.value;
-          cells[n - 1] = v && typeof v === 'object' && !(v instanceof Date) ? (v.result ?? v.text ?? v.richText?.map(t => t.text).join('') ?? '') : v;
+          cells[n - 1] = plain(v);
         });
         out.push(cells);
       });
@@ -222,12 +241,15 @@ async function readTable(buffer, filename, required) {
     }
     found = true;
     const head = rows[at].map(c => String(c ?? '').trim());
-    rows.slice(at + 1).forEach((r, i) => {
-      if (!r.some(c => c !== null && c !== undefined && c !== '')) return;
-      const rec = { _line: at + i + 2 };
-      head.forEach((h, k) => { if (h) rec[norm(h)] = r[k] ?? ''; });
+    const names = head.map(h => h && norm(h));
+    for (let i = at + 1; i < rows.length; i++) {
+      const r = rows[i];
+      rows[i] = null; // 옮긴 줄은 바로 비워 메모리를 아낀다
+      if (!r?.some(c => c !== null && c !== undefined && c !== '')) continue;
+      const rec = { _line: i + 1 };
+      names.forEach((h, k) => { if (h) rec[h] = r[k] ?? ''; });
       if (!Object.values(rec).some(v => String(v).trim() === '합계')) records.push(rec);
-    });
+    }
   }
   if (!found) fail(400, `필요한 열이 없습니다: ${missing.join(', ')}`);
   return records;
@@ -728,7 +750,7 @@ export function registerExtra(router, { pool, authenticateToken, sendMail }) {
   };
   async function newProducts() {
     const [ships, packed, saved] = await Promise.all([
-      q('SELECT data FROM logi_shipment'), q('SELECT code FROM logi_packing'), q('SELECT code, status FROM logi_new_products')
+      q(`SELECT jsonb_build_object('자재코드', data->'자재코드', '자재명', data->'자재명', 'ETD', data->'ETD', '최종선적일', data->'최종선적일', '오더생성일', data->'오더생성일', '출고수량', data->'출고수량', '오더수량', data->'오더수량', '판매처', data->'판매처', '판매처명', data->'판매처명') AS data FROM logi_shipment`), q('SELECT code FROM logi_packing'), q('SELECT code, status FROM logi_new_products')
     ]);
     const packing = new Set(packed.map(p => p.code));
     const status = new Map(saved.map(s => [s.code, s.status]));
@@ -785,9 +807,11 @@ export function registerExtra(router, { pool, authenticateToken, sendMail }) {
     const table = TABS[req.params.tab];
     const rows = (await q(`SELECT data FROM ${table} ORDER BY ${keyed(req.params.tab) ? 'month DESC, key' : 'code'} LIMIT 500`)).map(r => r.data);
     const count = (await q(`SELECT COUNT(*)::int AS n FROM ${table}`))[0].n;
-    const last = (await q('SELECT id, filename, by_email, at, added, changed, same FROM logi_uploads WHERE tab = $1 ORDER BY id DESC LIMIT 1', [req.params.tab]))[0] || null;
-    const range = keyed(req.params.tab) ? (await q(`SELECT MIN(month) AS first, MAX(month) AS last FROM ${table}`))[0] : null;
-    res.json({ rows, count, last, range, canEdit: req.access.perms[PERM[req.params.tab] || req.params.tab].includes('e') });
+    const uploads = await q('SELECT filename, by_email, at, added, changed, same, period FROM logi_uploads WHERE tab = $1 ORDER BY id DESC LIMIT 12', [req.params.tab]);
+    const last = uploads[0] || null;
+    const range = keyed(req.params.tab) ? (await q(`SELECT MIN(month) AS first, MAX(month) AS last FROM ${table}`))[0]
+      : req.params.tab === 'shipment' ? (await q(`SELECT MIN(LEFT(data->>'ETD', 7)) AS first, MAX(LEFT(data->>'ETD', 7)) AS last FROM ${table} WHERE data->>'ETD' ~ '^[0-9]{4}-[0-9]{2}'`))[0] : null;
+    res.json({ rows, count, last, uploads, range, canEdit: req.access.perms[PERM[req.params.tab] || req.params.tab].includes('e') });
   });
 
   router.post('/data/:tab/upload', tabNeed('e'), rawBody, async (req, res) => {
@@ -808,12 +832,20 @@ export function registerExtra(router, { pool, authenticateToken, sendMail }) {
     } else if (tab === 'shipment') {
       const records = await readTable(req.body, filename, ['판매오더', '자재코드']);
       incoming = [];
-      for (const { _line, ...data } of records) {
+      const lines = new Map(); // 오더|자재 → 이미 담은 줄의 지문
+      for (let n = 0; n < records.length; n++) {
+        const { _line, ...data } = records[n];
+        records[n] = null;
         const order = String(data.판매오더 || '').trim(), item = String(data.자재코드 || '').trim();
         if (!order && !item) continue; // 맨 아래 합계 줄
         if (!order || !item) { errors.push(`${_line}행: 판매오더 또는 자재코드가 비어 있습니다`); continue; }
         for (const [k, v] of Object.entries(data)) if (v instanceof Date) data[k] = v.toISOString().slice(0, 10);
-        incoming.push({ id: [`${order}|${item}`], data });
+        const base = `${order}|${item}`, print = crypto.createHash('md5').update(JSON.stringify(data)).digest('base64');
+        const seen = lines.get(base) || [];
+        if (seen.includes(print)) continue; // 똑같은 줄은 한 번만
+        seen.push(print);
+        lines.set(base, seen);
+        incoming.push({ id: [seen.length === 1 ? base : `${base}|${seen.length}`], data });
       }
     } else {
       const records = await readTable(req.body, filename, ['물류코드', '팔레트당 수량']);
@@ -826,32 +858,49 @@ export function registerExtra(router, { pool, authenticateToken, sendMail }) {
       }
     }
     const where = keyed(tab) ? 'key = $1 AND month = $2' : 'code = $1';
-    const all = await q(`SELECT * FROM ${TABS[tab]}`);
-    const existing = new Map(all.map(r => [keyed(tab) ? `${r.key}|${r.month.trim()}` : r.code, r.data]));
     const unique = [...new Map(incoming.map(r => [r.id.join('|'), r])).values()];
     const same = (a, b) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
-    const added = unique.filter(r => !existing.has(r.id.join('|')));
-    const changed = unique.filter(r => existing.has(r.id.join('|')) && !same(existing.get(r.id.join('|')), r.data));
+    const added = [], changed = [], before = new Map();
+    let stored = null;
+    if (keyed(tab)) stored = new Map((await q(`SELECT * FROM ${TABS[tab]}`)).map(r => [`${r.key}|${r.month.trim()}`, r.data]));
+    for (let at = 0; at < unique.length; at += 5000) {
+      const part = unique.slice(at, at + 5000);
+      const found = stored || new Map((await q(`SELECT code, data FROM ${TABS[tab]} WHERE code = ANY($1)`, [part.map(r => r.id[0])])).map(r => [r.code, r.data]));
+      for (const r of part) {
+        const key = r.id.join('|');
+        if (!found.has(key)) added.push(r);
+        else if (!same(found.get(key), r.data)) { changed.push(r); before.set(key, found.get(key)); }
+      }
+    }
     const summary = { added: added.length, changed: changed.length, same: unique.length - added.length - changed.length, errors: errors.slice(0, 50), errorCount: errors.length, skipped };
     const cutoff = prevMonth(prevMonth(lastMonth()));
     summary.oldOverwrite = keyed(tab) && changed.some(r => r.id[1] < cutoff);
     if (keyed(tab)) summary.months = [...new Set(unique.map(r => r.id[1]))].sort();
     const ids = new Set(unique.map(r => r.id.join('|')));
     const months = new Set(unique.map(r => r.id[1]));
-    summary.missing = [...existing.keys()].filter(k => !ids.has(k) && (!keyed(tab) || months.has(k.split('|')[1]))).length;
-    summary.sample = changed.slice(0, 20).map(r => ({ key: r.id.join(' / '), before: existing.get(r.id.join('|')), after: r.data }));
+    if (keyed(tab)) summary.missing = [...stored.keys()].filter(k => !ids.has(k) && months.has(k.split('|')[1])).length;
+    else summary.missing = (await q(`SELECT COUNT(*)::int AS n FROM ${TABS[tab]}`))[0].n - (unique.length - added.length);
+    const dates = keyed(tab) ? [...months] : tab === 'shipment'
+      ? unique.map(r => String(r.data.ETD || r.data.최종선적일 || r.data.오더생성일 || '').slice(0, 7)).filter(m => /^\d{4}-\d{2}$/.test(m)) : [];
+    dates.sort();
+    const period = dates.length ? (dates[0] === dates.at(-1) ? dates[0] : `${dates[0]} ~ ${dates.at(-1)}`) : null;
+    summary.period = period;
+    summary.sample = changed.slice(0, 20).map(r => ({ key: r.id.join(' / '), before: before.get(r.id.join('|')), after: r.data }));
     if (req.query.apply !== '1') return res.json(summary);
     if (summary.oldOverwrite && req.query.old !== '1') fail(409, '오래된 달을 덮어씁니다. 확인 칸에 체크해 주세요.');
 
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      const batch = JSON.stringify([...added, ...changed].map(r => ({ key: r.id[0], month: r.id[1], code: r.id[0], data: r.data })));
-      if (keyed(tab)) await client.query(`INSERT INTO ${TABS[tab]} SELECT key, month, data FROM jsonb_to_recordset($1::jsonb) AS x(key text, month text, data jsonb) ON CONFLICT (key, month) DO UPDATE SET data = EXCLUDED.data`, [batch]);
-      else await client.query(`INSERT INTO ${TABS[tab]} SELECT code, data FROM jsonb_to_recordset($1::jsonb) AS x(code text, data jsonb) ON CONFLICT (code) DO UPDATE SET data = EXCLUDED.data`, [batch]);
-      const previous = [...added.map(r => ({ id: r.id, data: null })), ...changed.map(r => ({ id: r.id, data: existing.get(r.id.join('|')) }))];
-      await client.query('INSERT INTO logi_uploads (tab, filename, by_email, added, changed, same, previous) VALUES ($1,$2,$3,$4,$5,$6,$7)',
-        [tab, filename.slice(-200), req.user.email, added.length, changed.length, summary.same, JSON.stringify({ where, rows: previous })]);
+      const fresh = [...added, ...changed];
+      for (let at = 0; at < fresh.length; at += 5000) {
+        const batch = JSON.stringify(fresh.slice(at, at + 5000).map(r => ({ key: r.id[0], month: r.id[1], code: r.id[0], data: r.data })));
+        if (keyed(tab)) await client.query(`INSERT INTO ${TABS[tab]} SELECT key, month, data FROM jsonb_to_recordset($1::jsonb) AS x(key text, month text, data jsonb) ON CONFLICT (key, month) DO UPDATE SET data = EXCLUDED.data`, [batch]);
+        else await client.query(`INSERT INTO ${TABS[tab]} SELECT code, data FROM jsonb_to_recordset($1::jsonb) AS x(code text, data jsonb) ON CONFLICT (code) DO UPDATE SET data = EXCLUDED.data`, [batch]);
+      }
+      const previous = [...added.map(r => ({ id: r.id, data: null })), ...changed.map(r => ({ id: r.id, data: before.get(r.id.join('|')) }))];
+      await client.query('INSERT INTO logi_uploads (tab, filename, by_email, added, changed, same, previous, period) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',
+        [tab, filename.slice(-200), req.user.email, added.length, changed.length, summary.same, JSON.stringify({ where, rows: previous }), period]);
       await client.query('COMMIT');
     } catch (e) {
       await client.query('ROLLBACK');
@@ -889,9 +938,25 @@ export function registerExtra(router, { pool, authenticateToken, sendMail }) {
 
   router.get('/data/:tab/export', tabNeed('v'), async (req, res) => {
     const table = TABS[req.params.tab];
-    const rows = (await q(`SELECT data FROM ${table} ORDER BY ${keyed(req.params.tab) ? 'month, key' : 'code'}`)).map(r => r.data);
-    const keys = [...new Set(rows.flatMap(Object.keys))];
-    const header = table === 'logi_sap' ? SAP_COLUMNS : table === 'logi_vendor_cost' ? ['업체', '구분', '월', '금액'] : table === 'logi_shipment' ? [...SHIPMENT_COLUMNS.filter(c => keys.includes(c)), ...keys.filter(c => !SHIPMENT_COLUMNS.includes(c))] : keys;
-    await sendXlsx(res, `${req.params.tab}.xlsx`, [{ name: 'Sheet1', header, rows: rows.map(r => header.map(h => r[h])) }]);
+    const keys = (await q(`SELECT DISTINCT jsonb_object_keys(data) AS k FROM ${table}`)).map(r => r.k);
+    const first = table === 'logi_shipment' ? SHIPMENT_COLUMNS : table === 'logi_packing' ? ['물류코드', '팔레트당수량'] : [];
+    const header = table === 'logi_sap' ? SAP_COLUMNS : table === 'logi_vendor_cost' ? ['업체', '구분', '월', '금액']
+      : [...first.filter(c => keys.includes(c)), ...keys.filter(c => !first.includes(c))];
+    res.setHeader('Content-Type', XLSX);
+    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(`${req.params.tab}.xlsx`)}`);
+    const wb = new ExcelJS.stream.xlsx.WorkbookWriter({ stream: res, useStyles: true });
+    const ws = wb.addWorksheet('Sheet1');
+    ws.columns = header.map(() => ({ width: 18 }));
+    const title = ws.addRow(header);
+    title.font = { bold: true };
+    title.commit();
+    const order = keyed(req.params.tab) ? 'month, key' : 'code';
+    for (let at = 0; ; at += 5000) {
+      const part = await q(`SELECT data FROM ${table} ORDER BY ${order} LIMIT 5000 OFFSET $1`, [at]);
+      part.forEach(({ data }) => ws.addRow(header.map(h => data[h])).commit());
+      if (part.length < 5000) break;
+    }
+    ws.commit();
+    await wb.commit();
   });
 }
