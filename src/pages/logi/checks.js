@@ -9,7 +9,7 @@ const KIND = { sea: '해상', air: 'AIR' };
 const isBroker = i => i.countries.some(c => c.country === '관세사');
 const isWarehouse = i => i.countries.some(c => c.country === '부산항 물류센터');
 const kindName = i => isBroker(i) ? '관세' : isWarehouse(i) ? '수수료' : KIND[i.kind];
-const STATE = { ok: '확인함', wait: '확인 대기', problem: '문제 있음' };
+const STATE = { ok: '확인함', wait: '확인 대기', problem: '문제 있음', none: '미제출' };
 const monthInput = (month, max) => `<input type="month" class="form-input logi-auto logi-month" value="${month}" max="${max}" aria-label="월 선택">`;
 
 export async function renderChecks(container, me) {
@@ -20,22 +20,22 @@ export async function renderChecks(container, me) {
   function render() {
     selected = Math.min(selected, Math.max(data.items.length - 1, 0));
     const item = data.items[selected];
-    const waiting = data.items.filter(i => i.state !== 'ok').length;
+    const waiting = data.items.filter(i => i.mine && i.state !== 'ok').length;
     const amount = c => (item.kind === 'sea' ? c.sea_cost : c.air_cost);
     const bl = c => (item.kind === 'sea' ? c.sea_bl : c.air_bl);
     container.innerHTML = `
       <div class="logi-title"><h1>내 확인 목록</h1>${monthInput(month, meta.lastMonth)}
-        <span class="logi-note" style="margin:0">${data.registered ? `담당 국가: ${data.countries.map(esc).join(', ') || '없음'} · 확인 대기 ${waiting}건` : '팀원 관리에 내 이메일이 등록되어 있지 않아 확인할 항목이 없습니다.'}</span></div>
+        <span class="logi-note" style="margin:0">${data.all ? `모든 업체 보기 · 내 담당 국가: ${data.countries.map(esc).join(', ') || '없음'} · 내 확인 대기 ${waiting}건` : data.registered ? `담당 국가: ${data.countries.map(esc).join(', ') || '없음'} · 확인 대기 ${waiting}건` : '팀원 관리에 내 이메일이 등록되어 있지 않아 확인할 항목이 없습니다.'}</span></div>
       <div class="logi-steps">${['1 업체가 제출하면 알림', '2 내 확인 목록에서 항목 열기', '3 금액과 인보이스 보기', '4 메일에서 승인 후 "확인했습니다"'].map(s => `<span class="step">${s}</span>`).join('<span>→</span>')}</div>
       <div class="logi-split narrow">
         <section class="logi-card">
           <h3>확인할 항목</h3>
           ${data.items.map((i, n) => `<button class="logi-item ${n === selected ? 'active' : ''}" data-n="${n}">
-            <b>${esc(i.vendor)}</b><span class="logi-pill ${{ ok: 'green', wait: 'yellow', problem: 'red' }[i.state]}">${STATE[i.state]}</span>
-            <small>${kindName(i)} · ${i.countries.map(c => esc(c.country)).join(', ')}</small></button>`).join('') || '<p class="logi-note">확인할 항목이 없습니다. 업체가 제출하면 생깁니다.</p>'}
-          <p class="logi-note" style="margin:8px 0 0">내 담당이 아닌 업체와 국가는 이 목록에 나오지 않습니다. AIR가 없는 달에는 AIR 항목이 만들어지지 않습니다.</p>
+            <b>${esc(i.vendor)}</b><span class="logi-pill ${{ ok: 'green', wait: 'yellow', problem: 'red', none: '' }[i.state]}">${STATE[i.state]}</span>
+            <small>${i.state === 'none' ? '아직 제출 전' : `${kindName(i)} · ${i.countries.map(c => esc(c.country)).join(', ')}${data.all ? ` · 담당 ${esc(i.member)}` : ''}`}</small></button>`).join('') || '<p class="logi-note">확인할 항목이 없습니다. 업체가 제출하면 생깁니다.</p>'}
+          <p class="logi-note" style="margin:8px 0 0">${data.all ? '모든 업체가 보입니다. 다른 담당자의 항목은 보기만 할 수 있습니다.' : '내 담당이 아닌 업체와 국가는 이 목록에 나오지 않습니다.'} AIR가 없는 달에는 AIR 항목이 만들어지지 않습니다.</p>
         </section>
-        ${item ? `<section class="logi-card">
+        ${item?.state === 'none' ? `<section class="logi-card"><h3>${esc(item.vendor)}</h3><p class="logi-note">${monthLabel(month)} 자료를 아직 제출하지 않았습니다. 업체가 제출하면 금액과 파일이 여기에 나옵니다.</p></section>` : item ? `<section class="logi-card">
           <div class="logi-card-head"><h3>${esc(item.vendor)} · ${kindName(item)}</h3><span class="logi-note" style="margin:0">${monthLabel(month)} · 제출 ${new Date(item.submittedAt).toLocaleString('ko-KR')}</span></div>
           <div class="logi-box">
             <b>${isBroker(item) || isWarehouse(item) ? '수수료 내역' : '내 담당 국가 내역'}</b>
@@ -46,15 +46,15 @@ export async function renderChecks(container, me) {
               ${Math.abs(item.invoice - item.total) <= meta.tolerance ? `<span class="logi-pill green">${isBroker(item) || isWarehouse(item) ? '거래명세서' : '인보이스'} 총액과 일치</span>` : `<span class="logi-pill red">${isBroker(item) || isWarehouse(item) ? '거래명세서' : '인보이스'} 총액 ${won(item.invoice)}원과 차이</span>`}</div>
           </div>
           ${item.files.map(f => `<div class="logi-box logi-line"><b>${esc(f.filename)}</b><button class="btn btn-sm btn-secondary" data-open="${f.id}" data-name="${esc(f.filename)}">열어 보기</button></div>`).join('')}
-          ${item.kind === 'air' ? item.reasons.map(a => `<div class="logi-field"><label>${esc(a.country)} · AIR ${won(a.amount)}원 <span class="logi-pill red">사유 필요</span></label><input class="logi-input" data-reason="${esc(a.country)}" value="${esc(a.reason)}" placeholder="사유를 입력해야 확인했습니다 버튼이 켜집니다"></div>`).join('') : ''}
+          ${item.kind === 'air' ? item.reasons.map(a => `<div class="logi-field"><label>${esc(a.country)} · AIR ${won(a.amount)}원 <span class="logi-pill red">사유 필요</span></label><input class="logi-input" data-reason="${esc(a.country)}" ${item.mine ? '' : 'readonly'} value="${esc(a.reason)}" placeholder="사유를 입력해야 확인했습니다 버튼이 켜집니다"></div>`).join('') : ''}
           ${item.memo ? `<p class="logi-error">메모: ${esc(item.memo)}</p>` : ''}
           <div class="logi-box"><b>확인 방법</b><div>1. 업체가 보낸 ${isBroker(item) || isWarehouse(item) ? '거래명세서' : '인보이스'} 또는 세금계산서 메일을 연 뒤 승인 버튼을 누릅니다.</div><div>2. 위 금액이 ${isBroker(item) || isWarehouse(item) ? '거래명세서' : '인보이스'}와 맞는지 봅니다.</div><div>3. 아래 "확인했습니다"를 누릅니다. 누른 사람과 시각이 기록됩니다.</div></div>
-          <div class="logi-actions">
+          ${item.mine ? `<div class="logi-actions">
             <button class="btn btn-primary" data-state="ok">확인했습니다</button>
             <button class="btn btn-secondary" id="logi-later">나중에 하기</button>
             <button class="btn btn-danger" data-state="problem">문제 있음</button>
             ${item.state !== 'wait' ? '<button class="logi-textbtn" data-state="wait">확인 취소</button>' : ''}
-          </div>
+          </div>` : `<p class="logi-note"><b>${esc(item.member)}</b> 담당 항목이라 보기만 할 수 있습니다.</p>`}
           <p class="logi-note" style="margin:8px 0 0">금액이 다르면 "문제 있음"으로 내용을 적어 남겨 주세요.</p>
         </section>` : ''}
       </div>`;
