@@ -1,7 +1,7 @@
 // 매월 말 업체에 입력 요청 메일을 자동으로 보낸다. 기본은 꺼져 있고 화면에서 켠다
 const SITE = process.env.SITE_URL || 'https://atomy-bidding-backend.onrender.com';
 const esc = v => String(v ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-export const DEFAULTS = { on: false, sendDay: 28, deadlineDay: 5 };
+export const DEFAULTS = { on: false, sendDay: 27 };
 
 const WHAT = {
   forwarder: { item: '물류비', steps: ['국가별 해상·AIR 금액(부가세 포함)과 B/L 건수를 입력합니다.', '인보이스 파일을 올리고 인보이스 총액을 입력합니다.', '"제출하기"를 누릅니다. 국가별 합계와 인보이스 총액이 일치해야 합니다.'] },
@@ -10,16 +10,14 @@ const WHAT = {
 };
 
 // month: 'YYYY-MM' (입력할 대상 월)
-export function reminderMail(name, type, month, deadlineDay) {
+export function reminderMail(name, type, month) {
   const what = WHAT[type] || WHAT.forwarder;
   const [y, m] = month.split('-').map(Number);
-  const due = new Date(Date.UTC(y, m, deadlineDay));
-  const dueText = `${due.getUTCFullYear()}년 ${due.getUTCMonth() + 1}월 ${due.getUTCDate()}일(${'일월화수목금토'[due.getUTCDay()]})`;
   return {
-    subject: `[애터미] ${y}년 ${m}월 ${what.item} 입력 요청 (기한 ${due.getUTCMonth() + 1}월 ${due.getUTCDate()}일)`,
+    subject: `[애터미] ${y}년 ${m}월 ${what.item} 입력 요청`,
     html: `<p>${esc(name)} 담당자님, 안녕하세요. 애터미 물류팀입니다.</p>
-<p><b>${y}년 ${m}월 ${what.item}</b>를 아래 기한까지 입력해 주세요.</p>
-<ul><li><b>입력 기한:</b> ${dueText}까지</li><li><b>대상 월:</b> ${y}년 ${m}월</li><li><b>접속 주소:</b> <a href="${SITE}">${SITE}</a></li></ul>
+<p><b>${y}년 ${m}월 ${what.item}</b>를 <b>월 마감 후 가능한 한 빨리</b> 입력해 주세요.</p>
+<ul><li><b>입력 기한:</b> 월 마감 후 가능한 한 빨리</li><li><b>대상 월:</b> ${y}년 ${m}월</li><li><b>접속 주소:</b> <a href="${SITE}">${SITE}</a></li></ul>
 <p><b>입력 방법</b></p>
 <ol><li>받으신 계정으로 로그인하고, 화면의 월이 ${y}년 ${m}월인지 확인합니다.</li>${what.steps.map(s => `<li>${s}</li>`).join('')}</ol>
 <p>이미 제출하셨다면 이 메일은 넘기셔도 됩니다. 궁금하신 점은 이 메일로 회신해 주세요. 감사합니다.</p>`
@@ -32,15 +30,15 @@ const sendDate = (month, day) => `${month}-${String(day).padStart(2, '0')}`;
 const addMonth = (month, n) => { const [y, m] = month.split('-').map(Number); return new Date(Date.UTC(y, m - 1 + n, 1)).toISOString().slice(0, 7); };
 
 // 지금 보내야 하는 대상 월. 없으면 null
-// 보내는 날부터 입력 기한까지가 발송 구간이라, 서버가 그날 쉬고 있었어도 깨어난 뒤에 보낸다
+// 다음 보내는 날 전까지가 발송 구간이라, 서버가 그날 쉬고 있었어도 깨어난 뒤에 보낸다
 export function dueMonth(setting, now = new Date()) {
   if (!setting?.on) return null;
   const t = kst(now);
   if (t.getUTCHours() < 9) return null; // 아침 9시 이후에만
   const current = ymd(t).slice(0, 7), day = t.getUTCDate();
-  const month = day >= setting.sendDay ? current : day <= setting.deadlineDay ? addMonth(current, -1) : null;
+  const month = day >= setting.sendDay ? current : addMonth(current, -1);
   // 켜기 전에 지나간 발송일은 보내지 않는다
-  return month && sendDate(month, setting.sendDay) >= setting.since ? month : null;
+  return sendDate(month, setting.sendDay) >= setting.since ? month : null;
 }
 
 export function nextSendDate(setting, now = new Date()) {
@@ -53,12 +51,14 @@ export function nextSendDate(setting, now = new Date()) {
 export const readSetting = async pool => ({ ...DEFAULTS, ...(await pool.query("SELECT value FROM logi_settings WHERE key = 'auto_remind'")).rows[0]?.value });
 
 // 받을 업체: 사용 중이고 로그인 계정이 있으며 그 달을 아직 제출하지 않은 곳
-export async function targets(pool, month) {
-  return (await pool.query(`SELECT v.id, v.name, v.emails, COALESCE(i.type, 'forwarder') AS type FROM logi_vendors v
-    LEFT JOIN logi_vendor_info i ON i.forwarder_id = v.id
+export const targets = async (pool, month) => (await candidates(pool, month)).filter(v => !v.submitted && v.emails?.length);
+
+async function candidates(pool, month) {
+  return (await pool.query(`SELECT v.id, v.name, v.emails, COALESCE(i.type, 'forwarder') AS type,
+      EXISTS (SELECT 1 FROM logi_submissions s WHERE s.forwarder_id = v.id AND s.month = $1 AND s.status = 'submitted') AS submitted
+    FROM logi_vendors v LEFT JOIN logi_vendor_info i ON i.forwarder_id = v.id
     WHERE COALESCE(i.active, TRUE) AND COALESCE(i.type, 'forwarder') <> 'other'
-      AND NOT EXISTS (SELECT 1 FROM logi_submissions s WHERE s.forwarder_id = v.id AND s.month = $1 AND s.status = 'submitted')
-    ORDER BY v.name`, [month])).rows.filter(v => v.emails?.length);
+    ORDER BY v.name`, [month])).rows;
 }
 
 let running = false;
@@ -74,7 +74,7 @@ export async function runAutoReminder({ pool, sendMail, now = new Date(), pause 
       // 업체마다 그 달에 한 번만. 먼저 자리를 잡아 중복 발송을 막는다
       const claim = await pool.query('INSERT INTO logi_auto_remind (month, forwarder_id) VALUES ($1,$2) ON CONFLICT DO NOTHING RETURNING month', [month, v.id]);
       if (!claim.rows.length) continue;
-      const mail = reminderMail(v.name, v.type, month, setting.deadlineDay), sent = [];
+      const mail = reminderMail(v.name, v.type, month), sent = [];
       for (const email of v.emails) {
         try {
           await sendMail(email, mail.subject, mail.html, setting.by);
@@ -106,19 +106,21 @@ export function registerReminder(router, { pool, sendMail, need }) {
     const setting = await readSetting(pool);
     const next = nextSendDate(setting);
     const month = (next || ymd(kst(new Date()))).slice(0, 7);
-    const list = await targets(pool, month);
-    return { on: setting.on, sendDay: setting.sendDay, deadlineDay: setting.deadlineDay, by: setting.by || '', next, month, targets: list.map(v => ({ name: v.name, emails: v.emails })), preview: ['forwarder', 'broker', 'warehouse'].map(type => reminderMail('(업체명)', type, month, setting.deadlineDay)) };
+    const all = await candidates(pool, month);
+    const list = all.filter(v => !v.submitted && v.emails?.length);
+    const excluded = all.filter(v => !list.includes(v)).map(v => ({ name: v.name, reason: v.submitted ? '이미 제출함' : '로그인 계정 없음' }));
+    return { excluded, on: setting.on, sendDay: setting.sendDay, by: setting.by || '', next, month, targets: list.map(v => ({ name: v.name, emails: v.emails })), preview: ['forwarder', 'broker', 'warehouse'].map(type => reminderMail('(업체명)', type, month)) };
   };
 
   router.get('/auto-remind', need('vendors'), async (req, res) => res.json(await view()));
 
   router.put('/auto-remind', need('vendors', 'e'), async (req, res) => {
     const day = v => Number.isInteger(Number(v)) && Number(v) >= 1 && Number(v) <= 28 ? Number(v) : null;
-    const sendDay = day(req.body.sendDay), deadlineDay = day(req.body.deadlineDay);
-    if (!sendDay || !deadlineDay || deadlineDay >= sendDay) return res.status(400).json({ error: '보내는 날은 1~28일, 입력 기한은 보내는 날보다 앞선 날짜(다음 달)로 정해 주세요.' });
+    const sendDay = day(req.body.sendDay);
+    if (!sendDay) return res.status(400).json({ error: '보내는 날은 1~28일로 정해 주세요.' });
     const before = await readSetting(pool);
     const on = req.body.on === true;
-    const value = { on, sendDay, deadlineDay, by: req.user.email, since: on && before.on ? before.since : ymd(kst(new Date())) };
+    const value = { on, sendDay, by: req.user.email, since: on && before.on ? before.since : ymd(kst(new Date())) };
     await pool.query("INSERT INTO logi_settings VALUES ('auto_remind', $1) ON CONFLICT (key) DO UPDATE SET value = $1", [JSON.stringify(value)]);
     res.json(await view());
     setTimeout(tick, 2000).unref(); // 오늘이 보내는 날이면 바로
