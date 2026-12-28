@@ -4,6 +4,7 @@ import { showModal, closeModal } from '../../components/Modal.js';
 import { showToast } from '../../components/Toast.js';
 import { run } from './index.js';
 import { sentText } from './taxMail.js';
+import { mountReminder } from './reminder.js';
 
 const TYPES = { forwarder: '포워더', broker: '관세사', warehouse: '물류센터', other: '기타 거래처' };
 
@@ -24,6 +25,9 @@ export async function renderVendors(container, me) {
   const meta = await logiGet('/meta');
   const canEdit = me.perms.vendors.includes('e');
   let list, members = [], filter = 'all', draft = null;
+  // 화면을 다시 그려도 자동 발송 카드는 그대로 둔다
+  const remindBox = document.createElement('div');
+  mountReminder(remindBox, me.perms.vendors.includes('e'));
   const blank = () => ({ name: '', type: 'forwarder', logins: [], taxEmails: [], countries: [], checkers: [], memo: '', active: true });
   // 저장 전 수정 중인 값
   const open = v => {
@@ -75,6 +79,7 @@ export async function renderVendors(container, me) {
     container.innerHTML = `
       <div class="logi-title"><h1>물류비 업체 관리</h1><span class="logi-note" style="margin:0">월 물류비 전용 목록 (입찰의 포워더 관리와 별개) · 업체는 자기 것만 봅니다</span>
         ${canEdit ? '<span class="logi-push logi-actions"><button class="btn btn-secondary" id="v-invite-all">안내 메일 전체 보내기</button><button class="btn btn-primary" id="v-add">업체 추가</button></span>' : ''}</div>
+      <div id="v-remind"></div>
       <div class="logi-split">
         <section class="logi-card">
           <div class="logi-tags">${[['all', '전체'], ...Object.entries(TYPES)].map(([k, l]) => `<button class="logi-pill ${filter === k ? 'blue' : ''}" data-filter="${k}">${l}</button>`).join('')}</div>
@@ -86,6 +91,7 @@ export async function renderVendors(container, me) {
         </section>
         ${detail()}
       </div>`;
+    container.querySelector('#v-remind').replaceWith(remindBox);
     bind();
   }
 

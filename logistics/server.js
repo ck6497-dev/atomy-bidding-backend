@@ -436,7 +436,7 @@ export function createLogisticsRouter({ pool, authenticateToken, sendMail }) {
     await seedDefaultCountries(pool); // 새로 등록한 업체도 채운다
     const { list, summary } = await monthOverview(month);
     const { amounts, sapCount } = await exportAmounts(month);
-    const reminders = (await pool.query("SELECT DISTINCT ON (forwarder_id) forwarder_id, by_email, at FROM logi_mail_log WHERE month = $1 AND kind = 'remind' ORDER BY forwarder_id, at DESC", [month])).rows;
+    const reminders = (await pool.query("SELECT DISTINCT ON (forwarder_id) forwarder_id, by_email, at FROM logi_mail_log WHERE month = $1 AND kind IN ('remind','auto') ORDER BY forwarder_id, at DESC", [month])).rows;
     res.json({ vendors: list, summary, exportAmounts: amounts, sapCount, reminders });
   });
 
