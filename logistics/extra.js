@@ -200,7 +200,13 @@ async function confirmBoard(pool, month) {
     if (i?.type === 'warehouse') countries = [WAREHOUSE_ROW];
     countries = [...countries, ...draftRows.filter(r => r.forwarder_id === v.id).map(r => r.country)];
     const expected = checkers.has(v.id) ? checkers.get(v.id).map(m => m.id) : [...new Set(owned.filter(m => countries.includes(m.country)).map(m => m.id))];
+    // 담당자별 담당 국가. 업체별로 담당자를 정한 곳은 이름만 보여 준다
+    const owners = expected.map(id => ({
+      id, name: members.find(m => m.id === id)?.name,
+      countries: checkers.has(v.id) ? [] : [...new Set(owned.filter(m => m.id === id && countries.includes(m.country)).map(m => m.country))]
+    }));
     return {
+      owners,
       ...(found || {
         id: v.id, name: v.name, type: i?.type || 'forwarder', submitted: false, items: [], air: [], pending: 0, done: false,
         seaTotal: 0, airTotal: 0, tax: [], taxEmails: i?.tax_emails || [], mails: mails.filter(m => m.forwarder_id === v.id)
@@ -405,7 +411,7 @@ export function registerExtra(router, { pool, authenticateToken, sendMail }) {
     const countries = me ? (await q('SELECT country FROM logi_member_countries WHERE member_id = $1 AND from_month <= $2 AND (to_month IS NULL OR to_month >= $2)', [me.id, month])).map(r => r.country) : [];
     const items = data.vendors.flatMap(v => {
       const base = { forwarderId: v.id, vendor: v.name, type: v.type, submittedAt: v.submittedAt, total: v.seaTotal + v.airTotal, invoice: v.invoice, files: v.files || [] };
-      if (!v.submitted || v.noCase) return [{ ...base, files: [], kind: 'sea', countries: [], state: v.noCase ? 'nocase' : 'none', memo: '', reasons: [], member: '', mine: false, peers: [] }];
+      if (!v.submitted || v.noCase) return [{ ...base, files: [], kind: 'sea', countries: [], state: v.noCase ? 'nocase' : 'none', memo: '', reasons: [], member: '', mine: false, peers: [], owners: v.owners }];
       const every = [...v.items, ...(v.orphans || [])];
       return ['sea', 'air'].flatMap(kind => {
         const list = every.filter(i => i.kind === kind);
@@ -462,7 +468,7 @@ export function registerExtra(router, { pool, authenticateToken, sendMail }) {
   // ── 확인 현황 / 세금계산서 메일 ────────────────
   router.get('/confirm/:month', need('confirm'), async (req, res) => {
     const month = checkMonth(req.params.month);
-    res.json({ ...await confirmBoard(pool, month), template: await setting('mail', MAIL_DEFAULT), canEdit: req.access.perms.confirm.includes('e'), myId: req.access.member?.id || null });
+    res.json({ ...await confirmBoard(pool, month), template: await setting('mail', MAIL_DEFAULT), canEdit: req.access.perms.confirm.includes('e'), canNoCase: !!req.access.perms.status?.includes('e'), myId: req.access.member?.id || null });
   });
 
   router.post('/confirm/:month/mail-sent', need('confirm', 'e'), async (req, res) => {

@@ -447,7 +447,7 @@ export function createLogisticsRouter({ pool, authenticateToken, sendMail }) {
     ]);
     vendors.rows.sort(fixedOrder);
     const list = vendors.rows.map(v => {
-      const countries = rowsFor(v, assigned.rows.filter(a => a.forwarder_id === v.id).map(a => a.country), infos.rows.find(i => i.forwarder_id === v.id));
+      const countries = rowsFor(assigned.rows.filter(a => a.forwarder_id === v.id).map(a => a.country), infos.rows.find(i => i.forwarder_id === v.id));
       const s = subs.rows.find(x => x.forwarder_id === v.id);
       const mine = rows.rows.filter(r => r.forwarder_id === v.id);
       const sum = mine.reduce((t, r) => t + Number(r.sea_cost || 0) + Number(r.air_cost || 0), 0);

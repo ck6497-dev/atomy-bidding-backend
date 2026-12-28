@@ -12,6 +12,12 @@ const isBroker = i => i.countries.some(c => c.country === '관세사');
 const isWarehouse = i => i.countries.some(c => c.country === '부산항 물류센터');
 const kindName = i => isBroker(i) ? '관세' : isWarehouse(i) ? '수수료' : KIND[i.kind];
 const STATE = { ok: '확인함', wait: '확인 대기', problem: '문제 있음', none: '미제출', nocase: '진행 건 없음' };
+// 국가가 많으면 앞의 두 곳만 쓰고 나머지는 마우스를 올리면 보인다
+const shortList = names => names.length > 3 ? `${names.slice(0, 2).join(', ')} 외 ${names.length - 2}` : names.join(', ');
+const countryNote = names => {
+  const list = names.filter(c => c !== '관세사' && c !== '부산항 물류센터');
+  return list.length ? `<small class="logi-sub logi-tiny" title="${esc(list.join(', '))}">${esc(shortList(list))}</small>` : '';
+};
 const monthInput = (month, max) => `<input type="month" class="form-input logi-auto logi-month" value="${month}" max="${max}" aria-label="월 선택">`;
 
 export async function renderChecks(container, me) {
@@ -34,10 +40,10 @@ export async function renderChecks(container, me) {
           <h3>확인할 항목</h3>
           ${data.items.map((i, n) => `<button class="logi-item ${n === selected ? 'active' : ''}" data-n="${n}">
             <b>${esc(i.vendor)}</b><span class="logi-pill ${{ ok: 'green', wait: 'yellow', problem: 'red', none: '', nocase: 'blue' }[i.state]}">${STATE[i.state]}</span>
-            <small>${i.state === 'none' ? '아직 제출 전' : i.state === 'nocase' ? '확인할 것 없음' : `${kindName(i)} · ${i.countries.map(c => esc(c.country)).join(', ')}${data.all ? ` · 담당 ${esc(i.member)}` : ''}`}</small></button>`).join('') || '<p class="logi-note">확인할 항목이 없습니다. 업체가 제출하면 생깁니다.</p>'}
+            <small>${i.state === 'none' ? `아직 제출 전${i.owners?.length ? ` · 담당 ${i.owners.map(o => esc(o.name)).join(', ')}` : ''}` : i.state === 'nocase' ? '확인할 것 없음' : `${kindName(i)} · ${i.countries.map(c => esc(c.country)).join(', ')}${data.all ? ` · 담당 ${esc(i.member)}` : ''}`}</small></button>`).join('') || '<p class="logi-note">확인할 항목이 없습니다. 업체가 제출하면 생깁니다.</p>'}
           <p class="logi-note" style="margin:8px 0 0">${data.proxy ? '모든 업체가 보입니다. 다른 담당자의 항목은 말이나 메일로 확인받은 뒤 대신 처리할 수 있습니다.' : data.all ? '모든 업체가 보입니다. 다른 담당자의 항목은 보기만 할 수 있습니다.' : '내 담당이 아닌 업체와 국가는 이 목록에 나오지 않습니다.'} AIR가 없는 달에는 AIR 항목이 만들어지지 않습니다.</p>
         </section>
-        ${item?.state === 'nocase' ? `<section class="logi-card"><h3>${esc(item.vendor)}</h3><p class="logi-note">${monthLabel(month)}은 진행 건이 없습니다. 확인하실 것은 없습니다.</p></section>` : item?.state === 'none' ? `<section class="logi-card"><h3>${esc(item.vendor)}</h3><p class="logi-note">${monthLabel(month)} 자료를 아직 제출하지 않았습니다. 업체가 제출하면 금액과 파일이 여기에 나옵니다.</p></section>` : item ? `<section class="logi-card">
+        ${item?.state === 'nocase' ? `<section class="logi-card"><h3>${esc(item.vendor)}</h3><p class="logi-note">${monthLabel(month)}은 진행 건이 없습니다. 확인하실 것은 없습니다.</p></section>` : item?.state === 'none' ? `<section class="logi-card"><h3>${esc(item.vendor)}</h3><p class="logi-note">${monthLabel(month)} 자료를 아직 제출하지 않았습니다. 업체가 제출하면 금액과 파일이 여기에 나옵니다.</p>${item.owners?.length ? `<table class="logi-table"><thead><tr><th>담당자</th><th>담당 국가</th></tr></thead><tbody>${item.owners.map(o => `<tr><td>${esc(o.name)}</td><td>${o.countries.filter(c => c !== '관세사' && c !== '부산항 물류센터').map(esc).join(', ') || '-'}</td></tr>`).join('')}</tbody></table>` : ''}</section>` : item ? `<section class="logi-card">
           <div class="logi-card-head"><h3>${esc(item.vendor)} · ${kindName(item)}</h3><span class="logi-note" style="margin:0">${monthLabel(month)} · 제출 ${new Date(item.submittedAt).toLocaleString('ko-KR')}</span></div>
           <div class="logi-box">
             <b>${isBroker(item) || isWarehouse(item) ? '수수료 내역' : '내 담당 국가 내역'}</b>
@@ -112,8 +118,8 @@ export async function renderConfirm(container, me) {
     };
     const cell = (v, m) => {
       if (v.noCase) return '-';
-      if (!v.submitted) return v.expected.includes(m.id) ? '<small class="logi-nowrap">제출 대기</small>' : '-';
-      return v.items.filter(i => i.memberId === m.id).map(i => `<div>${chip(i)}${mine(v, i)}</div>`).join('') || '-';
+      if (!v.submitted) return v.expected.includes(m.id) ? `<small class="logi-nowrap">제출 대기</small>${countryNote(v.owners.find(o => o.id === m.id)?.countries || [])}` : '-';
+      return v.items.filter(i => i.memberId === m.id).map(i => `<div>${chip(i)}${mine(v, i)}${countryNote(i.countries.map(c => c.country))}</div>`).join('') || '-';
     };
     const table = rows => `<section class="logi-card">
       <div class="logi-card-head"><h3>업체별 확인</h3><span class="logi-note" style="margin:0">"-"는 해당 없음입니다. AIR 칸은 AIR 금액이 있을 때만 생기고, "확인했습니다"는 본인 칸에서만 누를 수 있습니다.</span></div>
@@ -122,7 +128,7 @@ export async function renderConfirm(container, me) {
         <tbody>${rows.map(v => `<tr>
           <td><b>${esc(v.name)}</b></td>
           ${data.members.map(m => `<td class="${m.id === data.myId ? 'logi-mine-col' : ''}">${cell(v, m)}</td>`).join('')}
-          <td><span class="logi-pill ${v.noCase ? 'blue' : v.done ? 'green' : v.submitted ? 'yellow' : ''}">${v.noCase ? '진행 건 없음' : v.done ? '확인완료' : v.submitted ? `확인 대기 ${v.pending}` : '제출 대기'}</span></td>
+          <td><span class="logi-pill ${v.noCase ? 'blue' : v.done ? 'green' : v.submitted ? 'yellow' : ''}">${v.noCase ? '진행 건 없음' : v.done ? '확인완료' : v.submitted ? `확인 대기 ${v.pending}` : '제출 대기'}</span>${!data.canNoCase ? '' : v.noCase ? `<br><button class="logi-textbtn" data-nocasecancel="${esc(v.id)}">표시 취소</button>` : !v.submitted ? `<br><button class="btn btn-sm btn-secondary" data-nocase="${esc(v.id)}" title="업체가 메일 등으로 진행 건이 없다고 알려 온 경우">진행 건 없음</button>` : ''}</td>
           <td>${v.noCase ? '-' : `${data.canEdit ? `<button class="btn btn-sm ${v.done && !v.mails.length ? 'btn-primary' : 'btn-secondary'}" data-mail="${esc(v.id)}" ${v.done && v.taxEmails.length ? '' : 'disabled'}>${v.mails.length ? '다시 보내기' : '요청 메일'}</button>` : ''}
             <small class="logi-sub logi-tiny" title="${v.mails.length ? esc(sentText(v.mails.at(-1))) : ''}">${!v.taxEmails.length ? '수신 이메일 없음' : v.mails.length ? `${sentDay(v.mails.at(-1))} 발송` : v.done ? '' : '확인완료 후 가능'}</small>`}</td>
           <td>${v.submitted && !v.noCase ? `${taxBox(v, 'sea', v.type === 'broker' ? '관세' : v.type === 'warehouse' ? '수수료' : '해상')}${v.airTotal > 0 ? `<br>${taxBox(v, 'air', '항공')}` : ''}` : '-'}</td>
@@ -149,6 +155,13 @@ export async function renderConfirm(container, me) {
       run(() => logiSend('PUT', `/confirm/${month}/tax`, { forwarderId: box.dataset.id, kind: box.dataset.tax, done: box.checked }), '저장했습니다.')));
     container.querySelectorAll('[data-mail]').forEach(b => b.addEventListener('click', () =>
       openTaxMail({ vendor: data.vendors.find(v => v.id === b.dataset.mail), template: data.template, month, onSent: () => run(load) })));
+    const noCase = (attr, method, ask) => container.querySelectorAll(`[data-${attr}]`).forEach(b => b.addEventListener('click', async () => {
+      const v = data.vendors.find(x => x.id === b.dataset[attr]);
+      if (!confirm(`${v.name}: ${monthLabel(month)} ${ask}`)) return;
+      if (await run(() => logiSend(method, `/admin/no-case/${v.id}/${month}`), '저장했습니다.')) await run(load);
+    }));
+    noCase('nocase', 'POST', '진행 건 없음으로 표시할까요?');
+    noCase('nocasecancel', 'DELETE', '"진행 건 없음" 표시를 취소할까요?');
     container.querySelectorAll('[data-ok]').forEach(b => b.addEventListener('click', async () => {
       b.disabled = true;
       await run(() => logiSend('POST', `/checks/${month}`, { forwarderId: b.dataset.ok, kind: b.dataset.kind, state: 'ok' }), '확인했습니다.');
