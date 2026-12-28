@@ -1,0 +1,54 @@
+// 월말 입력 요청 메일: 자동 발송 설정과 발송 기록 (물류비 업체 관리 화면 위쪽)
+import { logiGet, logiSend, esc, monthLabel } from '../../logiApi.js';
+import { showModal } from '../../components/Modal.js';
+import { showToast } from '../../components/Toast.js';
+import { run } from './index.js';
+
+const KIND = { auto: '월말 입력 요청 (자동)', remind: '미제출 알림', notice: '공지', invite: '계정 안내', tax: '세금계산서 요청' };
+
+export async function mountReminder(box, canEdit) {
+  let data;
+  if (!await run(async () => { data = await logiGet('/auto-remind'); })) return;
+  const off = canEdit ? '' : 'disabled';
+  const days = selected => Array.from({ length: 28 }, (_, i) => `<option value="${i + 1}" ${selected === i + 1 ? 'selected' : ''}>${i + 1}일</option>`).join('');
+  const render = () => {
+    box.innerHTML = `<section class="logi-card">
+      <div class="logi-card-head"><h3>월말 입력 요청 메일 (자동)</h3><span class="logi-pill ${data.on ? 'green' : ''}">${data.on ? '켜짐' : '꺼짐'}</span></div>
+      <div class="logi-actions" style="align-items:center">
+        <label><input type="checkbox" id="r-on" ${data.on ? 'checked' : ''} ${off}> 자동 발송</label>
+        <label>매월 <select class="form-select logi-auto" id="r-send" ${off}>${days(data.sendDay)}</select> 오전 9시 이후 보내기</label>
+        <label>입력 기한: 다음 달 <select class="form-select logi-auto" id="r-due" ${off}>${days(data.deadlineDay)}</select></label>
+        ${canEdit ? '<button class="btn btn-primary" id="r-save">저장</button><button class="btn btn-secondary" id="r-test">내 주소로 시험 발송</button>' : ''}
+        <button class="btn btn-secondary" id="r-log">발송 기록 보기</button>
+      </div>
+      <p class="logi-note">${data.on ? `다음 발송 예정: <b>${data.next}</b> (${monthLabel(data.month)}분)` : '자동 발송이 꺼져 있습니다.'} · 그 달을 이미 제출한 업체와 로그인 계정이 없는 업체에는 보내지 않습니다.</p>
+      <details><summary>받는 업체 ${data.targets.length}곳</summary>${data.targets.map(t => `<div class="logi-sub"><b>${esc(t.name)}</b> ${t.emails.map(esc).join(', ')}</div>`).join('')}</details>
+      <details><summary>메일 내용 보기</summary>${data.preview.map(m => `<p><b>제목: ${esc(m.subject)}</b></p><div class="logi-preview" style="white-space:normal">${m.html}</div>`).join('')}</details>
+    </section>`;
+    bind();
+  };
+  const values = () => ({ on: box.querySelector('#r-on').checked, sendDay: Number(box.querySelector('#r-send').value), deadlineDay: Number(box.querySelector('#r-due').value) });
+  const bind = () => {
+    box.querySelector('#r-save')?.addEventListener('click', async () => {
+      const next = values();
+      if (next.on && !confirm(`매월 ${next.sendDay}일에 업체에 메일이 자동으로 나갑니다. 오늘이 ${next.sendDay}일이면 곧바로 나갑니다. 저장할까요?`)) return;
+      if (await run(async () => { data = await logiSend('PUT', '/auto-remind', next); }, '저장했습니다.')) render();
+    });
+    box.querySelector('#r-test')?.addEventListener('click', async e => {
+      e.target.disabled = true;
+      let result;
+      if (await run(async () => { result = await logiSend('POST', '/auto-remind/test', {}); })) showToast(esc(result.message), 'success');
+      e.target.disabled = false;
+    });
+    box.querySelector('#r-log').addEventListener('click', async () => {
+      let log;
+      if (!await run(async () => { log = await logiGet('/mail-log'); })) return;
+      showModal({
+        title: '업체에 보낸 메일 기록',
+        content: `<div style="max-height:60vh;overflow:auto"><table class="logi-table"><thead><tr><th>보낸 때</th><th>종류</th><th>대상 월</th><th>업체</th><th>받는 사람</th><th>보낸 사람</th></tr></thead><tbody>
+          ${log.map(l => `<tr><td>${new Date(l.at).toLocaleString('ko-KR')}</td><td>${KIND[l.kind] || esc(l.kind)}</td><td>${l.month === '0000-00' ? '-' : l.month}</td><td>${esc(l.name || '-')}</td><td>${esc(l.receivers)}</td><td>${esc(l.by_email)}</td></tr>`).join('') || '<tr><td colspan="6">보낸 메일이 없습니다.</td></tr>'}</tbody></table></div>`
+      });
+    });
+  };
+  render();
+}

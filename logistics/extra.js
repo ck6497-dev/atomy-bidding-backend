@@ -11,6 +11,7 @@ import {
 } from './common.js';
 import { cleanLoginEmails, syncVendorAccounts, resetPassword, resetVendorPassword, tempPassword, VENDOR_ROLE } from './vendors.js';
 import { inviteVendor, noticeMail, accountMail } from './invite.js';
+import { registerReminder } from './reminder.js';
 
 const ASSIGNABLE = [...COUNTRY_NAMES, BROKER_ROW, WAREHOUSE_ROW];
 const EMAIL = /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/;
@@ -76,6 +77,9 @@ export async function initExtraDB(pool) {
     CREATE TABLE IF NOT EXISTS logi_shipment (code VARCHAR(100) PRIMARY KEY, data JSONB NOT NULL);
     ALTER TABLE logi_uploads ADD COLUMN IF NOT EXISTS period VARCHAR(30);
     ALTER TABLE logi_members ADD COLUMN IF NOT EXISTS proxy BOOLEAN NOT NULL DEFAULT FALSE;
+    CREATE TABLE IF NOT EXISTS logi_auto_remind (
+      month VARCHAR(7) NOT NULL, forwarder_id VARCHAR(50) NOT NULL, at TIMESTAMPTZ NOT NULL DEFAULT NOW(), PRIMARY KEY (month, forwarder_id)
+    );
     CREATE TABLE IF NOT EXISTS logi_vendor_members (
       forwarder_id VARCHAR(50) NOT NULL, member_id INT NOT NULL, PRIMARY KEY (forwarder_id, member_id)
     );
@@ -675,6 +679,8 @@ export function registerExtra(router, { pool, authenticateToken, sendMail }) {
     const tagged = (type, tag) => { const mail = noticeMail('(업체명)', type); return { ...mail, subject: `${mail.subject} (${tag})` }; };
     return [noticeMail('(업체명)'), tagged('broker', '관세사용'), tagged('warehouse', '판토스 부산용'), accountMail('(업체명)', '담당자@업체주소', '(임시 비밀번호)')];
   };
+  registerReminder(router, { pool, sendMail, need });
+
   router.get('/invite-preview', need('vendors'), async (req, res) => res.json(sample()));
   router.post('/invite-test', need('vendors', 'e'), async (req, res) => {
     const [notice, brokerNotice, warehouseNotice, account] = sample();
