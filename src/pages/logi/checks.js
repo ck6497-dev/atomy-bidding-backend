@@ -156,7 +156,7 @@ export async function renderConfirm(container, me) {
   function editTemplate() {
     const body = showModal({
       title: '세금계산서 요청 메일 문구',
-      content: `<p class="logi-note">{업체명} {월} {해상금액} {항공금액} 은 자동으로 채워집니다.</p>
+      content: `<p class="logi-note">{업체명} {월} {해상금액} {항공금액} 은 자동으로 채워집니다. {내메일} 은 메일을 보내는 사람의 이메일입니다.</p>
         <label class="form-label">제목</label><input class="form-input logi-wide" id="logi-subject" value="${esc(data.template.subject)}">
         <label class="form-label">본문</label><textarea class="form-input logi-wide" id="logi-body" rows="10">${esc(data.template.body)}</textarea>
         <div class="modal-footer"><button class="btn btn-primary" id="logi-save-template">저장</button></div>`
