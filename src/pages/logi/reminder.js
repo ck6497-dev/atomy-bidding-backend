@@ -4,7 +4,14 @@ import { showModal } from '../../components/Modal.js';
 import { showToast } from '../../components/Toast.js';
 import { run } from './index.js';
 
-const KIND = { auto: '월말 입력 요청 (자동)', remind: '미제출 알림', notice: '공지', invite: '계정 안내', tax: '세금계산서 요청' };
+const KIND = { auto: '월말 입력 요청', remind: '미제출 알림', notice: '공지', invite: '계정 안내', tax: '세금계산서 요청' };
+
+// 월 중순 전이면 지난달, 그 뒤면 이번 달
+const defaultMonth = () => {
+  const t = new Date(Date.now() + 9 * 3600 * 1000);
+  if (t.getUTCDate() < 15) t.setUTCMonth(t.getUTCMonth() - 1, 1);
+  return t.toISOString().slice(0, 7);
+};
 
 export async function mountReminder(box, canEdit) {
   let data;
@@ -21,6 +28,7 @@ export async function mountReminder(box, canEdit) {
         ${canEdit ? '<button class="btn btn-primary" id="r-save">저장</button><button class="btn btn-secondary" id="r-test">내 주소로 시험 발송</button>' : ''}
         <button class="btn btn-secondary" id="r-log">발송 기록 보기</button>
       </div>
+      ${canEdit ? `<div class="logi-actions" style="align-items:center;margin-top:8px"><label>대상 월 <input type="month" class="form-input logi-auto" id="r-month" value="${defaultMonth()}"></label><button class="btn btn-secondary" id="r-now">이 달 요청 메일 지금 보내기</button></div>` : ''}
       <p class="logi-note">${data.on ? `다음 발송 예정: <b>${data.next}</b> (${monthLabel(data.month)}분)` : '자동 발송이 꺼져 있습니다.'} · 그 달을 이미 제출한 업체와 로그인 계정이 없는 업체에는 보내지 않습니다.</p>
       <details><summary>받는 업체 ${data.targets.length}곳</summary>${data.targets.map(t => `<div class="logi-sub"><b>${esc(t.name)}</b> ${t.emails.map(esc).join(', ')}</div>`).join('')}</details>
       ${data.excluded.length ? `<details open><summary>받지 않는 업체 ${data.excluded.length}곳</summary>${data.excluded.map(t => `<div class="logi-sub"><b>${esc(t.name)}</b> ${t.reason}</div>`).join('')}</details>` : ''}
@@ -39,6 +47,16 @@ export async function mountReminder(box, canEdit) {
       e.target.disabled = true;
       let result;
       if (await run(async () => { result = await logiSend('POST', '/auto-remind/test', {}); })) showToast(esc(result.message), 'success');
+      e.target.disabled = false;
+    });
+    box.querySelector('#r-now')?.addEventListener('click', async e => {
+      const month = box.querySelector('#r-month').value;
+      if (!month) return showToast('보낼 월을 골라 주세요.', 'warning');
+      if (!confirm(`${monthLabel(month)} 입력 요청 메일을 지금 업체에 보낼까요?\n아직 제출하지 않았고 로그인 계정이 있는 업체에 나갑니다.`)) return;
+      e.target.disabled = true;
+      showToast('보내는 중입니다. 창을 닫지 마세요.');
+      let result;
+      if (await run(async () => { result = await logiSend('POST', '/auto-remind/send', { month }); })) showToast(esc(result.message), 'success');
       e.target.disabled = false;
     });
     box.querySelector('#r-log').addEventListener('click', async () => {

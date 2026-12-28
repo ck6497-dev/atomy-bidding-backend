@@ -10,7 +10,7 @@ const WHAT = {
 };
 
 // month: 'YYYY-MM' (입력할 대상 월)
-export function reminderMail(name, type, month) {
+export function reminderMail(name, type, month, invoiceEmail) {
   const what = WHAT[type] || WHAT.forwarder;
   const [y, m] = month.split('-').map(Number);
   return {
@@ -21,6 +21,7 @@ export function reminderMail(name, type, month) {
 <p><b>입력 방법</b></p>
 <ol><li>받으신 계정으로 로그인하고, 화면의 월이 ${y}년 ${m}월인지 확인합니다.</li>${what.steps.map(s => `<li>${s}</li>`).join('')}</ol>
 <p><b>진행 절차:</b> 사이트에 입력·제출 → 애터미 해외물류팀 담당자가 확인(컨펌) → 확인이 끝나면 세금계산서 발행 요청 메일을 보내드립니다.<br>앞으로 마감 메일은 따로 보내 주지 않으셔도 됩니다.</p>
+<p><b>세금계산서 발행 시 부탁드립니다 (확인 완료 후)</b><br>■ 발행 방식: <b>정발행(국세청 자동승인)</b> — 다른 방식은 내부 처리가 많이 늦어집니다.<br>■ 받을 이메일: <b>${esc(invoiceEmail || '')}</b></p>
 <p>이미 제출하셨다면 이 메일은 넘기셔도 됩니다. 궁금하신 점은 이 메일로 회신해 주세요. 감사합니다.</p>`
   };
 }
@@ -62,6 +63,22 @@ async function candidates(pool, month) {
     ORDER BY v.name`, [month])).rows;
 }
 
+// 업체 한 곳의 담당자들에게 보내고 기록한다. 보낸 주소 목록을 돌려준다
+async function sendOne({ pool, sendMail, vendor, month, sender, loggedBy, pause }) {
+  const mail = reminderMail(vendor.name, vendor.type, month, sender), sent = [];
+  for (const email of vendor.emails) {
+    try {
+      await sendMail(email, mail.subject, mail.html, sender);
+      sent.push(email);
+    } catch (e) {
+      console.error('[물류비 입력 요청]', email, e.text || e.message);
+    }
+    await new Promise(r => setTimeout(r, pause));
+  }
+  if (sent.length) await pool.query("INSERT INTO logi_mail_log (month, forwarder_id, receivers, by_email, kind) VALUES ($1,$2,$3,$4,'auto')", [month, vendor.id, sent.join(', '), loggedBy]);
+  return sent;
+}
+
 let running = false;
 export async function runAutoReminder({ pool, sendMail, now = new Date(), pause = 1100 }) {
   if (running) return [];
@@ -75,22 +92,8 @@ export async function runAutoReminder({ pool, sendMail, now = new Date(), pause 
       // 업체마다 그 달에 한 번만. 먼저 자리를 잡아 중복 발송을 막는다
       const claim = await pool.query('INSERT INTO logi_auto_remind (month, forwarder_id) VALUES ($1,$2) ON CONFLICT DO NOTHING RETURNING month', [month, v.id]);
       if (!claim.rows.length) continue;
-      const mail = reminderMail(v.name, v.type, month), sent = [];
-      for (const email of v.emails) {
-        try {
-          await sendMail(email, mail.subject, mail.html, setting.by);
-          sent.push(email);
-        } catch (e) {
-          console.error('[물류비 자동 안내]', email, e.text || e.message);
-        }
-        await new Promise(r => setTimeout(r, pause));
-      }
-      if (sent.length) {
-        await pool.query("INSERT INTO logi_mail_log (month, forwarder_id, receivers, by_email, kind) VALUES ($1,$2,$3,'자동 발송','auto')", [month, v.id, sent.join(', ')]);
-        done.push(v.name);
-      } else {
-        await pool.query('DELETE FROM logi_auto_remind WHERE month = $1 AND forwarder_id = $2', [month, v.id]); // 다음 점검 때 다시
-      }
+      if ((await sendOne({ pool, sendMail, vendor: v, month, sender: setting.by, loggedBy: '자동 발송', pause })).length) done.push(v.name);
+      else await pool.query('DELETE FROM logi_auto_remind WHERE month = $1 AND forwarder_id = $2', [month, v.id]); // 다음 점검 때 다시
     }
   } finally {
     running = false;
@@ -103,17 +106,17 @@ export function registerReminder(router, { pool, sendMail, need }) {
   setTimeout(tick, 60 * 1000).unref();
   setInterval(tick, 30 * 60 * 1000).unref();
 
-  const view = async () => {
+  const view = async viewer => {
     const setting = await readSetting(pool);
     const next = nextSendDate(setting);
     const month = (next || ymd(kst(new Date()))).slice(0, 7);
     const all = await candidates(pool, month);
     const list = all.filter(v => !v.submitted && v.emails?.length);
     const excluded = all.filter(v => !list.includes(v)).map(v => ({ name: v.name, reason: v.submitted ? '이미 제출함' : '로그인 계정 없음' }));
-    return { excluded, on: setting.on, sendDay: setting.sendDay, by: setting.by || '', next, month, targets: list.map(v => ({ name: v.name, emails: v.emails })), preview: ['forwarder', 'broker', 'warehouse'].map(type => reminderMail('(업체명)', type, month)) };
+    return { excluded, on: setting.on, sendDay: setting.sendDay, by: setting.by || '', next, month, targets: list.map(v => ({ name: v.name, emails: v.emails })), preview: ['forwarder', 'broker', 'warehouse'].map(type => reminderMail('(업체명)', type, month, setting.by || viewer)) };
   };
 
-  router.get('/auto-remind', need('vendors'), async (req, res) => res.json(await view()));
+  router.get('/auto-remind', need('vendors'), async (req, res) => res.json(await view(req.user.email)));
 
   router.put('/auto-remind', need('vendors', 'e'), async (req, res) => {
     const day = v => Number.isInteger(Number(v)) && Number(v) >= 1 && Number(v) <= 28 ? Number(v) : null;
@@ -123,12 +126,12 @@ export function registerReminder(router, { pool, sendMail, need }) {
     const on = req.body.on === true;
     const value = { on, sendDay, by: req.user.email, since: on && before.on ? before.since : ymd(kst(new Date())) };
     await pool.query("INSERT INTO logi_settings VALUES ('auto_remind', $1) ON CONFLICT (key) DO UPDATE SET value = $1", [JSON.stringify(value)]);
-    res.json(await view());
+    res.json(await view(req.user.email));
     setTimeout(tick, 2000).unref(); // 오늘이 보내는 날이면 바로
   });
 
   router.post('/auto-remind/test', need('vendors', 'e'), async (req, res) => {
-    const { preview } = await view();
+    const { preview } = await view(req.user.email);
     try {
       for (const mail of preview) {
         await sendMail(req.user.email, `[시험] ${mail.subject}`, mail.html, req.user.email);
@@ -138,6 +141,19 @@ export function registerReminder(router, { pool, sendMail, need }) {
       return res.status(502).json({ error: `메일을 보내지 못했습니다. ${e.text || e.message}` });
     }
     res.json({ message: `${req.user.email} 로 시험 메일 3통을 보냈습니다.` });
+  });
+
+  // 고른 달의 입력 요청을 지금 보낸다. 그 달을 제출한 업체와 계정 없는 업체는 뺀다
+  router.post('/auto-remind/send', need('vendors', 'e'), async (req, res) => {
+    const month = String(req.body.month || '');
+    if (!/^20\d\d-(0[1-9]|1[0-2])$/.test(month)) return res.status(400).json({ error: '보낼 월을 골라 주세요.' });
+    const done = [], failed = [];
+    for (const v of await targets(pool, month)) {
+      await pool.query('INSERT INTO logi_auto_remind (month, forwarder_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [month, v.id]);
+      const sent = await sendOne({ pool, sendMail, vendor: v, month, sender: req.user.email, loggedBy: req.user.email, pause: 1100 });
+      (sent.length ? done : failed).push(v.name);
+    }
+    res.json({ message: `${done.length}곳에 보냈습니다.${failed.length ? ` 실패: ${failed.join(', ')}` : ''}` });
   });
 
   // 업체에 나간 메일 기록 (최근 300건)
