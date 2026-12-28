@@ -17,17 +17,18 @@ export async function mountReminder(box, canEdit) {
       <div class="logi-actions" style="align-items:center">
         <label><input type="checkbox" id="r-on" ${data.on ? 'checked' : ''} ${off}> 자동 발송</label>
         <label>매월 <select class="form-select logi-auto" id="r-send" ${off}>${days(data.sendDay)}</select> 오전 9시 이후 보내기</label>
-        <label>입력 기한: 다음 달 <select class="form-select logi-auto" id="r-due" ${off}>${days(data.deadlineDay)}</select></label>
+        <span>입력 기한: 월 마감 후 가능한 한 빨리</span>
         ${canEdit ? '<button class="btn btn-primary" id="r-save">저장</button><button class="btn btn-secondary" id="r-test">내 주소로 시험 발송</button>' : ''}
         <button class="btn btn-secondary" id="r-log">발송 기록 보기</button>
       </div>
       <p class="logi-note">${data.on ? `다음 발송 예정: <b>${data.next}</b> (${monthLabel(data.month)}분)` : '자동 발송이 꺼져 있습니다.'} · 그 달을 이미 제출한 업체와 로그인 계정이 없는 업체에는 보내지 않습니다.</p>
       <details><summary>받는 업체 ${data.targets.length}곳</summary>${data.targets.map(t => `<div class="logi-sub"><b>${esc(t.name)}</b> ${t.emails.map(esc).join(', ')}</div>`).join('')}</details>
+      ${data.excluded.length ? `<details open><summary>받지 않는 업체 ${data.excluded.length}곳</summary>${data.excluded.map(t => `<div class="logi-sub"><b>${esc(t.name)}</b> ${t.reason}</div>`).join('')}</details>` : ''}
       <details><summary>메일 내용 보기</summary>${data.preview.map(m => `<p><b>제목: ${esc(m.subject)}</b></p><div class="logi-preview" style="white-space:normal">${m.html}</div>`).join('')}</details>
     </section>`;
     bind();
   };
-  const values = () => ({ on: box.querySelector('#r-on').checked, sendDay: Number(box.querySelector('#r-send').value), deadlineDay: Number(box.querySelector('#r-due').value) });
+  const values = () => ({ on: box.querySelector('#r-on').checked, sendDay: Number(box.querySelector('#r-send').value) });
   const bind = () => {
     box.querySelector('#r-save')?.addEventListener('click', async () => {
       const next = values();
