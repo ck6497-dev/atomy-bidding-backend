@@ -13,6 +13,20 @@ const WHAT = {
 };
 
 // month: 'YYYY-MM' (입력할 대상 월)
+// 두 명 이상이 나눠 입력하거나 해상·AIR를 차례로 입력하는 업체를 위한 안내
+function shared(type) {
+  const doc = type === 'broker' || type === 'warehouse' ? '거래명세서' : '인보이스';
+  return section('2명 이상이 입력하거나, 해상·AIR를 순차적으로 입력하는 경우', [
+    p('회사당 <b>한 화면을 함께</b> 사용합니다.'),
+    steps([
+      '<b>먼저 입력하시는 분:</b> 담당 금액 입력 후 <b>"임시 저장"</b>만 눌러 주세요. 총액은 비워 두시고 "제출하기"는 누르지 마세요.',
+      `<b>마지막에 입력하시는 분:</b> 화면을 새로 열어 담당 금액 입력 → <b>전체 합계</b>를 ${doc} 총액에 입력 → <b>"제출하기"</b>`
+    ]),
+    p(`<b>${doc} 업로드</b><br>· 1개인 경우: 한 분만 올려 주세요.<br>· 각자 있는 경우: 각자 본인 것을 올리고, 파일 이름은 서로 다르게 해 주세요.<br>· 다른 분이 올린 파일은 "삭제"나 "교체"를 누르지 마세요.`),
+    p('동시에 작업하면 내용이 덮어써질 수 있으니 순서대로 부탁드립니다. 번거로우시면 한 분이 모아서 입력하셔도 됩니다.<br>먼저 제출해 버린 경우에는 "제출 취소하고 수정하기"를 눌러 주세요. 저희가 확인한 뒤에는 "잠금 해제 요청"을 눌러 주세요.')
+  ].join(''));
+}
+
 export function reminderMail(name, type, month, invoiceEmail) {
   const what = WHAT[type] || WHAT.forwarder;
   const [y, m] = month.split('-').map(Number);
@@ -24,6 +38,7 @@ export function reminderMail(name, type, month, invoiceEmail) {
       section('입력 안내', table([['대상 월', `${y}년 ${m}월`], ['입력 기한', '<b>월 마감 후 가능한 한 빨리</b>'], ['접속 주소', link(SITE)]])),
       section('입력 방법', steps([`받으신 계정으로 로그인하고, 화면의 월이 ${y}년 ${m}월인지 확인합니다.`, ...what.steps])),
       p(`${m}월에 <b>진행 건이 없으면</b> 금액은 입력하지 않으셔도 됩니다. 로그인해서 <b>"이번 달 진행 건 없음"</b> 버튼을 누르시거나, 이 메일${invoiceEmail ? ` (${esc(invoiceEmail)})` : ''}로 알려 주세요.`),
+      shared(type),
       flow(),
       section('세금계산서 발행 시 부탁드립니다 (확인 완료 후)', table([['발행 방식', '<b>정발행(국세청 자동승인)</b><br>다른 방식은 내부 처리가 많이 늦어집니다.'], ['받을 이메일', `<b>${esc(invoiceEmail || '')}</b>`]])),
       footer('이미 제출하셨다면 이 메일은 넘기셔도 됩니다.<br>궁금하신 점은 이 메일로 회신해 주세요. 감사합니다.')

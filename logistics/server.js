@@ -171,6 +171,11 @@ export function createLogisticsRouter({ pool, authenticateToken, sendMail }) {
     next();
   }
 
+  // 우리 팀이 확인했거나 세금계산서 요청이 나간 뒤에는 업체가 스스로 제출을 취소할 수 없다
+  const reviewed = async (db, forwarderId, month) => (await db.query(`SELECT 1 FROM logi_checks WHERE forwarder_id = $1 AND month = $2 AND state = 'ok'
+    UNION ALL SELECT 1 FROM logi_mail_log WHERE forwarder_id = $1 AND month = $2 AND kind = 'tax'
+    UNION ALL SELECT 1 FROM logi_tax_done WHERE forwarder_id = $1 AND month = $2 LIMIT 1`, [forwarderId, month])).rows.length > 0;
+
   async function loadSubmission(db, forwarderId, month) {
     const s = (await db.query('SELECT * FROM logi_submissions WHERE forwarder_id = $1 AND month = $2', [forwarderId, month])).rows[0];
     const vendor = (await db.query('SELECT name FROM logi_vendors WHERE id = $1', [forwarderId])).rows[0] || { name: '' };
@@ -204,6 +209,7 @@ export function createLogisticsRouter({ pool, authenticateToken, sendMail }) {
       unlock_requested: !!s?.unlock_requested,
       submitted_at: s?.submitted_at || null,
       no_case: !!s?.no_case,
+      can_reopen: s?.status === 'submitted' && !s.no_case && !await reviewed(db, forwarderId, month),
       rows, files
     };
   }
@@ -347,6 +353,15 @@ export function createLogisticsRouter({ pool, authenticateToken, sendMail }) {
   router.delete('/admin/no-case/:id/:month', can('status', 'e'), async (req, res) => {
     await cancelNoCase(req.params.id, checkMonth(req.params.month), req.user.email);
     res.json({ message: '"진행 건 없음" 표시를 취소했습니다.' });
+  });
+
+  router.post('/my/:month/reopen', vendorOnly, async (req, res) => {
+    const month = checkMonth(req.params.month);
+    if (await reviewed(pool, req.vendor.id, month)) fail(409, '담당자가 이미 확인한 건입니다. "잠금 해제 요청"을 눌러 주세요.');
+    const r = await pool.query("UPDATE logi_submissions SET status = 'draft', unlock_requested = FALSE WHERE forwarder_id = $1 AND month = $2 AND status = 'submitted' AND NOT no_case", [req.vendor.id, month]);
+    if (!r.rowCount) fail(409, '제출한 건이 없습니다.');
+    await log(pool, month, req.vendor.id, 'reopen', req.user.email);
+    res.json({ message: '제출을 취소했습니다. 고친 뒤 다시 제출해 주세요.' });
   });
 
   router.post('/my/:month/unlock-request', vendorOnly, async (req, res) => {
