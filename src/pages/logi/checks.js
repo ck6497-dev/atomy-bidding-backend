@@ -1,6 +1,8 @@
 // 내 확인 목록, 확인 현황과 세금계산서 요청 메일
 import { logiGet, logiSend, logiDownload, esc, won, monthLabel } from '../../logiApi.js';
 import { openTaxMail, sentText } from './taxMail.js';
+
+const sentDay = log => new Date(log.at).toLocaleDateString('ko-KR', { month: 'numeric', day: 'numeric' }).replace(/\.$/, '').replace('. ', '/');
 import { showModal, closeModal } from '../../components/Modal.js';
 import { showToast } from '../../components/Toast.js';
 import { run } from './index.js';
@@ -115,13 +117,13 @@ export async function renderConfirm(container, me) {
     const table = rows => `<section class="logi-card">
       <div class="logi-card-head"><h3>업체별 확인</h3><span class="logi-note" style="margin:0">"-"는 해당 없음입니다. AIR 칸은 AIR 금액이 있을 때만 생기고, "확인했습니다"는 본인 칸에서만 누를 수 있습니다.</span></div>
       <div class="logi-scroll"><table class="logi-table logi-board">
-        <thead><tr><th>업체</th>${data.members.map(m => `<th class="${m.id === data.myId ? 'logi-mine-col' : ''}">${esc(m.name)}</th>`).join('')}<th>확인완료</th><th>세금계산서 요청 메일</th><th>계산서 처리</th></tr></thead>
+        <thead><tr><th>업체</th>${data.members.map(m => `<th class="${m.id === data.myId ? 'logi-mine-col' : ''}">${esc(m.name)}</th>`).join('')}<th>확인완료</th><th>요청 메일</th><th>계산서 처리</th></tr></thead>
         <tbody>${rows.map(v => `<tr>
           <td><b>${esc(v.name)}</b></td>
           ${data.members.map(m => `<td class="${m.id === data.myId ? 'logi-mine-col' : ''}">${cell(v, m)}</td>`).join('')}
           <td><span class="logi-pill ${v.done ? 'green' : v.submitted ? 'yellow' : ''}">${v.done ? '확인완료' : v.submitted ? `확인 대기 ${v.pending}` : '제출 대기'}</span></td>
           <td>${data.canEdit ? `<button class="btn btn-sm ${v.done && !v.mails.length ? 'btn-primary' : 'btn-secondary'}" data-mail="${esc(v.id)}" ${v.done && v.taxEmails.length ? '' : 'disabled'}>${v.mails.length ? '다시 보내기' : '요청 메일'}</button>` : ''}
-            <small class="logi-sub">${!v.taxEmails.length ? '수신 이메일 없음' : v.mails.length ? `발송 ${esc(sentText(v.mails.at(-1)))}` : v.done ? '' : '확인완료 후 가능'}</small></td>
+            <small class="logi-sub logi-tiny" title="${v.mails.length ? esc(sentText(v.mails.at(-1))) : ''}">${!v.taxEmails.length ? '수신 이메일 없음' : v.mails.length ? `${sentDay(v.mails.at(-1))} 발송` : v.done ? '' : '확인완료 후 가능'}</small></td>
           <td>${v.submitted ? `${taxBox(v, 'sea', v.type === 'broker' ? '관세' : v.type === 'warehouse' ? '수수료' : '해상')}${v.airTotal > 0 ? `<br>${taxBox(v, 'air', '항공')}` : ''}` : '-'}</td>
         </tr>`).join('')}</tbody></table></div></section>`;
     container.innerHTML = `

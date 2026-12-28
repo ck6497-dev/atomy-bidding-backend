@@ -127,4 +127,5 @@ button.logi-pill.blue { border-color: #2457c5; }
 .logi-board td, .logi-board td .logi-sub { white-space: nowrap; }
 .logi-preview { white-space: pre-wrap; border: 1px solid var(--border-color); border-radius: 8px; padding: 10px; }
 .logi-sub { display: block; color: var(--text-secondary); }
+.logi-board td .logi-tiny { font-size: 11px; margin-top: 2px; }
 .logi-wide { width: 100%; margin-bottom: 6px; }
