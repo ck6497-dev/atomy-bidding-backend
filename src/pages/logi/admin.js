@@ -236,6 +236,7 @@ export async function renderTeam(container, me) {
         <div class="logi-tags">${d.selected.map(c => `<span class="logi-pill blue">${c}${canCountries ? `<button data-drop="${c}" aria-label="${c} 빼기">✕</button>` : ''}</span>`).join('') || '<span class="logi-sub">(없음)</span>'}
           ${canCountries ? `<select class="form-select logi-auto logi-tags-add" id="m-add-country" aria-label="국가 추가"><option value="">+ 국가 추가</option>${rest.map(c => `<option>${c}</option>`).join('')}</select>` : ''}</div>
         <label class="logi-note">바꾼 담당 국가를 적용할 월 <input type="month" class="form-input logi-auto" id="m-from" value="${d.from}"></label></div>
+      ${sa ? `<div class="logi-field"><label><input type="checkbox" id="m-proxy" ${d.proxy ? 'checked' : ''}> 내 확인 목록에서 다른 담당자 대신 확인 처리 가능</label></div>` : ''}
       <div class="logi-field"><span class="logi-label">메뉴 권한</span>
         <table class="logi-table"><thead><tr><th>메뉴</th><th>보기</th><th>수정</th></tr></thead><tbody>${rows}</tbody></table></div>
       ${canCountries ? `<div class="logi-actions"><button class="btn btn-primary" id="m-save">저장</button>
@@ -270,12 +271,13 @@ export async function renderTeam(container, me) {
     const q = s => container.querySelector(s);
     if (q('#m-name')) Object.assign(draft, { name: q('#m-name').value, email: q('#m-email').value, role: q('#m-role').value });
     draft.from = q('#m-from').value || thisMonth;
+    if (q('#m-proxy')) draft.proxy = q('#m-proxy').checked;
   }
 
   async function save(active) {
     keep();
     const payload = { id: draft.id, countries: draft.selected, from: draft.from };
-    if (data.canManage) Object.assign(payload, { name: draft.name, email: draft.email, role: draft.role, active, perms: draft.matrix });
+    if (data.canManage) Object.assign(payload, { name: draft.name, email: draft.email, role: draft.role, active, perms: draft.matrix, proxy: !!draft.proxy });
     let result;
     if (await run(async () => { result = await logiSend('PUT', '/team', payload); }, `저장했습니다. (담당 국가는 ${monthLabel(payload.from)}부터)`)) {
       await run(() => load(result.id));
