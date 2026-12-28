@@ -101,6 +101,22 @@ export async function runAutoReminder({ pool, sendMail, now = new Date(), pause 
   return done;
 }
 
+// 업체가 제출하면 그 업체를 확인할 담당자들에게 한 통으로 알린다 (금액·파일은 메일에 넣지 않는다)
+export async function notifyCheckers({ pool, sendMail, vendor, month }) {
+  const ids = [...new Set([...vendor.items, ...(vendor.orphans?.length ? await proxies(pool) : [])].map(i => i.memberId ?? i.id).filter(Boolean))];
+  if (!ids.length) return [];
+  const emails = (await pool.query("SELECT LOWER(email) AS email FROM logi_members WHERE id = ANY($1::int[]) AND active AND email IS NOT NULL ORDER BY proxy DESC, id", [ids])).rows.map(r => r.email);
+  if (!emails.length) return [];
+  const [y, m] = month.split('-').map(Number), link = `${SITE}/#/logi-checks`;
+  await sendMail(emails.join(', '), `[물류비 확인 요청] ${vendor.name} ${y}년 ${m}월분 제출`, `<p>안녕하세요.<br><b>${esc(vendor.name)}</b>에서 <b>${y}년 ${m}월분</b>을 제출했습니다.</p>
+<p>내 확인 목록에서 금액과 첨부 파일을 보고 "확인했습니다"를 눌러 주세요.</p>
+<p><a href="${link}">${link}</a></p>`, emails[0]);
+  await pool.query("INSERT INTO logi_mail_log (month, forwarder_id, receivers, by_email, kind) VALUES ($1,$2,$3,'자동 발송','check')", [month, vendor.id, emails.join(', ')]);
+  return emails;
+}
+
+const proxies = async pool => (await pool.query('SELECT id FROM logi_members WHERE proxy AND active')).rows;
+
 export function registerReminder(router, { pool, sendMail, need }) {
   const tick = () => runAutoReminder({ pool, sendMail }).catch(e => console.error('[물류비 자동 안내]', e.message));
   setTimeout(tick, 60 * 1000).unref();

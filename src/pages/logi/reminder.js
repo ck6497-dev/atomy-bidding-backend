@@ -4,7 +4,7 @@ import { showModal } from '../../components/Modal.js';
 import { showToast } from '../../components/Toast.js';
 import { run } from './index.js';
 
-const KIND = { auto: '월말 입력 요청', remind: '미제출 알림', notice: '공지', invite: '계정 안내', tax: '세금계산서 요청' };
+const KIND = { check: '담당자 확인 요청', auto: '월말 입력 요청', remind: '미제출 알림', notice: '공지', invite: '계정 안내', tax: '세금계산서 요청' };
 
 // 월 중순 전이면 지난달, 그 뒤면 이번 달
 const defaultMonth = () => {
@@ -63,7 +63,7 @@ export async function mountReminder(box, canEdit) {
       let log;
       if (!await run(async () => { log = await logiGet('/mail-log'); })) return;
       showModal({
-        title: '업체에 보낸 메일 기록',
+        title: '보낸 메일 기록',
         content: `<div style="max-height:60vh;overflow:auto"><table class="logi-table"><thead><tr><th>보낸 때</th><th>종류</th><th>대상 월</th><th>업체</th><th>받는 사람</th><th>보낸 사람</th></tr></thead><tbody>
           ${log.map(l => `<tr><td>${new Date(l.at).toLocaleString('ko-KR')}</td><td>${KIND[l.kind] || esc(l.kind)}</td><td>${l.month === '0000-00' ? '-' : l.month}</td><td>${esc(l.name || '-')}</td><td>${esc(l.receivers)}</td><td>${esc(l.by_email)}</td></tr>`).join('') || '<tr><td colspan="6">보낸 메일이 없습니다.</td></tr>'}</tbody></table></div>`
       });

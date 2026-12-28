@@ -5,6 +5,7 @@ import JSZip from 'jszip';
 import { COUNTRIES, COUNTRY_NAMES, REGION_OF, EXTRA_ROWS } from './master.js';
 import { defaultCountries } from './defaults.js';
 import { initExtraDB, registerExtra, buildChecks } from './extra.js';
+import { notifyCheckers } from './reminder.js';
 import { initVendorDB, findVendorByEmail, VENDOR_ROLE } from './vendors.js';
 import { HttpError, fail, lastMonth, checkMonth, getAccess, isReference, fixedOrder, BROKER_ROW, WAREHOUSE_ROW } from './common.js';
 import iconv from 'iconv-lite';
@@ -295,6 +296,11 @@ export function createLogisticsRouter({ pool, authenticateToken, sendMail }) {
       await log(db, month, req.vendor.id, 'submit', req.user.email);
     });
     res.json({ message: '제출했습니다.' });
+    // 알림 메일은 제출 응답 뒤에 보낸다. 실패해도 제출은 그대로다
+    buildChecks(pool, month)
+      .then(data => data.vendors.find(v => v.id === req.vendor.id))
+      .then(vendor => vendor && notifyCheckers({ pool, sendMail, vendor, month }))
+      .catch(e => console.error('[물류비 확인 요청 메일]', e.text || e.message));
   });
 
   router.post('/my/:month/unlock-request', vendorOnly, async (req, res) => {
