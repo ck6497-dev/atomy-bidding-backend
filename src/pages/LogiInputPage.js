@@ -112,10 +112,11 @@ export async function renderLogiInputPage(container) {
           <div id="logi-check"></div>
           ${locked()
             ? `<p>제출 완료: ${new Date(data.submitted_at).toLocaleString('ko-KR')}</p>
-               <button class="btn btn-secondary btn-block" id="logi-unlock" ${data.unlock_requested ? 'disabled' : ''}>${data.unlock_requested ? '잠금 해제 요청됨' : '잠금 해제 요청'}</button>`
+               ${data.can_reopen ? '<button class="btn btn-secondary btn-block" id="logi-reopen">제출 취소하고 수정하기</button>'
+                 : `<button class="btn btn-secondary btn-block" id="logi-unlock" ${data.unlock_requested ? 'disabled' : ''}>${data.unlock_requested ? '잠금 해제 요청됨' : '잠금 해제 요청'}</button>`}`
             : `<button class="btn btn-primary btn-block" id="logi-submit">제출하기</button>
                <button class="logi-textbtn" id="logi-save">임시 저장</button>`}
-          <p class="logi-note" style="margin:0">제출 후 수정이 필요하면 담당자에게 잠금 해제를 요청하세요. 합계와 총액이 다르면 제출 전에 이곳에 차이 금액이 표시됩니다.</p>
+          <p class="logi-note" style="margin:0">여러 분이 나눠 입력하면 앞 분은 "임시 저장"만 하고, 마지막 분이 "제출하기"를 눌러 주세요. 제출 후에도 담당자가 확인하기 전에는 직접 취소하고 고칠 수 있습니다. 합계와 총액이 다르면 제출 전에 이곳에 차이 금액이 표시됩니다.</p>
         </aside>
       </div></div>`;
     bind();
@@ -266,7 +267,7 @@ export async function renderLogiInputPage(container) {
     on('#logi-template', 'click', () => run(async () => { await saveDraft(); await logiDownload(`/my/${month}/template`, '물류비_양식.xlsx'); }));
     on('#logi-save', 'click', () => run(async () => { await logiSend('PUT', `/my/${month}`, payload()); dirty = false; }, '임시 저장했습니다.'));
     on('#logi-submit', 'click', async () => {
-      if (!confirm('제출하면 수정할 수 없습니다. 제출할까요?')) return;
+      if (!confirm('모두 입력하셨나요? 여러 분이 나눠 입력하는 경우에는 마지막 분만 제출해 주세요.\n제출할까요?')) return;
       if (await run(() => logiSend('POST', `/my/${month}/submit`, payload()), '제출했습니다.')) await load();
     });
     on('#logi-nocase', 'click', async () => {
@@ -275,6 +276,10 @@ export async function renderLogiInputPage(container) {
     });
     on('#logi-nocase-cancel', 'click', async () => {
       if (await run(() => logiSend('DELETE', `/my/${month}/no-case`), '취소했습니다.')) await load();
+    });
+    on('#logi-reopen', 'click', async () => {
+      if (!confirm('제출을 취소하고 다시 수정할까요? 수정한 뒤 "제출하기"를 다시 눌러야 합니다.')) return;
+      if (await run(() => logiSend('POST', `/my/${month}/reopen`), '제출을 취소했습니다.')) await load();
     });
     on('#logi-unlock', 'click', async () => {
       if (await run(() => logiSend('POST', `/my/${month}/unlock-request`), '잠금 해제를 요청했습니다.')) await load();
