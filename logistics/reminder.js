@@ -79,11 +79,33 @@ async function sendOne({ pool, sendMail, vendor, month, sender, loggedBy, pause 
   return sent;
 }
 
+// 업체에 보낸 뒤 팀원 전체에게 결과를 한 통으로 알린다
+export async function notifyTeam({ pool, sendMail, month, sent, failed = [], sender }) {
+  if (!sent.length && !failed.length) return [];
+  const emails = (await pool.query("SELECT LOWER(email) AS email FROM logi_members WHERE active AND email IS NOT NULL AND email <> '' ORDER BY id")).rows.map(r => r.email);
+  if (!emails.length) return [];
+  const [y, m] = month.split('-').map(Number);
+  const skipped = (await candidates(pool, month)).filter(v => v.submitted || !v.emails?.length);
+  const list = items => `<ul>${items.map(t => `<li>${t}</li>`).join('')}</ul>`;
+  const html = `<p><b>월 물류비 입력 요청 메일 발송 결과</b><br>대상 월: ${y}년 ${m}월</p>
+<p>아래 업체 ${sent.length}곳에 안내 메일을 발송했습니다.</p>${list(sent.map(v => `${esc(v.name)} (${esc(v.emails.join(', '))})`))}
+${failed.length ? `<p><b>발송 실패 ${failed.length}곳</b></p>${list(failed.map(esc))}` : ''}
+${skipped.length ? `<p>보내지 않은 업체 ${skipped.length}곳</p>${list(skipped.map(v => `${esc(v.name)} (${v.submitted ? '이미 제출함' : '로그인 계정 없음'})`))}` : ''}
+<p><a href="${SITE}">${SITE}</a></p>`;
+  try {
+    await sendMail(emails.join(', '), `[Atomy] 물류비 입력 요청 메일 발송 완료: ${y}년 ${m}월`, html, sender);
+  } catch (e) {
+    console.error('[물류비 발송 결과 메일]', e.text || e.message);
+    return [];
+  }
+  return emails;
+}
+
 let running = false;
 export async function runAutoReminder({ pool, sendMail, now = new Date(), pause = 1100 }) {
   if (running) return [];
   running = true;
-  const done = [];
+  const done = [], results = [], failed = [];
   try {
     const setting = await readSetting(pool);
     const month = dueMonth(setting, now);
@@ -92,9 +114,15 @@ export async function runAutoReminder({ pool, sendMail, now = new Date(), pause 
       // 업체마다 그 달에 한 번만. 먼저 자리를 잡아 중복 발송을 막는다
       const claim = await pool.query('INSERT INTO logi_auto_remind (month, forwarder_id) VALUES ($1,$2) ON CONFLICT DO NOTHING RETURNING month', [month, v.id]);
       if (!claim.rows.length) continue;
-      if ((await sendOne({ pool, sendMail, vendor: v, month, sender: setting.by, loggedBy: '자동 발송', pause })).length) done.push(v.name);
-      else await pool.query('DELETE FROM logi_auto_remind WHERE month = $1 AND forwarder_id = $2', [month, v.id]); // 다음 점검 때 다시
+      const sent = await sendOne({ pool, sendMail, vendor: v, month, sender: setting.by, loggedBy: '자동 발송', pause });
+      if (sent.length) { done.push(v.name); results.push({ name: v.name, emails: sent }); }
+      else {
+        failed.push(v.name);
+        await pool.query('DELETE FROM logi_auto_remind WHERE month = $1 AND forwarder_id = $2', [month, v.id]); // 다음 점검 때 다시
+      }
     }
+    // 실패만 있는 재시도 때는 팀에 거듭 알리지 않는다
+    if (results.length) await notifyTeam({ pool, sendMail, month, sent: results, failed, sender: setting.by });
   } finally {
     running = false;
   }
@@ -167,9 +195,11 @@ export function registerReminder(router, { pool, sendMail, need }) {
     for (const v of await targets(pool, month)) {
       await pool.query('INSERT INTO logi_auto_remind (month, forwarder_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [month, v.id]);
       const sent = await sendOne({ pool, sendMail, vendor: v, month, sender: req.user.email, loggedBy: req.user.email, pause: 1100 });
-      (sent.length ? done : failed).push(v.name);
+      if (sent.length) done.push({ name: v.name, emails: sent });
+      else failed.push(v.name);
     }
-    res.json({ message: `${done.length}곳에 보냈습니다.${failed.length ? ` 실패: ${failed.join(', ')}` : ''}` });
+    const team = await notifyTeam({ pool, sendMail, month, sent: done, failed, sender: req.user.email });
+    res.json({ message: `${done.length}곳에 보냈습니다.${failed.length ? ` 실패: ${failed.join(', ')}` : ''}${team.length ? ` 팀원 ${team.length}명에게 결과 메일을 보냈습니다.` : ''}` });
   });
 
   // 업체에 나간 메일 기록 (최근 300건)
