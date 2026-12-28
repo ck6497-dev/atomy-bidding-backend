@@ -52,7 +52,7 @@ export async function mountReminder(box, canEdit) {
     box.querySelector('#r-now')?.addEventListener('click', async e => {
       const month = box.querySelector('#r-month').value;
       if (!month) return showToast('보낼 월을 골라 주세요.', 'warning');
-      if (!confirm(`${monthLabel(month)} 입력 요청 메일을 지금 업체에 보낼까요?\n아직 제출하지 않았고 로그인 계정이 있는 업체에 나갑니다.`)) return;
+      if (!confirm(`${monthLabel(month)} 입력 요청 메일을 지금 업체에 보낼까요?\n아직 제출하지 않았고 로그인 계정이 있는 업체에 나갑니다. 보낸 뒤 팀원 전체에게 결과 메일이 갑니다.`)) return;
       e.target.disabled = true;
       showToast('보내는 중입니다. 창을 닫지 마세요.');
       let result;
