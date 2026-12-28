@@ -5,7 +5,7 @@ import JSZip from 'jszip';
 import { COUNTRIES, COUNTRY_NAMES, REGION_OF, EXTRA_ROWS } from './master.js';
 import { defaultCountries } from './defaults.js';
 import { initExtraDB, registerExtra, buildChecks } from './extra.js';
-import { notifyCheckers } from './reminder.js';
+import { notifyCheckers, notifyNoCase } from './reminder.js';
 import { initVendorDB, findVendorByEmail, VENDOR_ROLE } from './vendors.js';
 import { HttpError, fail, lastMonth, checkMonth, getAccess, isReference, fixedOrder, BROKER_ROW, WAREHOUSE_ROW } from './common.js';
 import iconv from 'iconv-lite';
@@ -46,6 +46,7 @@ export async function initLogisticsDB(pool) {
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       UNIQUE (forwarder_id, month)
     );
+    ALTER TABLE logi_submissions ADD COLUMN IF NOT EXISTS no_case BOOLEAN NOT NULL DEFAULT FALSE, ADD COLUMN IF NOT EXISTS no_case_by VARCHAR(255);
     CREATE TABLE IF NOT EXISTS logi_rows (
       submission_id INT NOT NULL REFERENCES logi_submissions(id) ON DELETE CASCADE,
       country VARCHAR(50) NOT NULL,
@@ -202,6 +203,7 @@ export function createLogisticsRouter({ pool, authenticateToken, sendMail }) {
       invoice_total: num(s?.invoice_total),
       unlock_requested: !!s?.unlock_requested,
       submitted_at: s?.submitted_at || null,
+      no_case: !!s?.no_case,
       rows, files
     };
   }
@@ -261,6 +263,25 @@ export function createLogisticsRouter({ pool, authenticateToken, sendMail }) {
   const log = (db, month, forwarderId, action, email, note = null) =>
     db.query('INSERT INTO logi_history (month, forwarder_id, action, by_email, note) VALUES ($1,$2,$3,$4,$5)', [month, forwarderId, action, email, note]);
 
+  // 진행 건 없음: 금액 없이 그 달을 마감한다. 입력한 금액이나 파일이 있으면 막는다
+  async function markNoCase(forwarderId, month, email) {
+    await withDraft(forwarderId, month, async (db, s) => {
+      const used = (await db.query(`SELECT (SELECT COUNT(*) FROM logi_files WHERE submission_id = $1)
+        + (SELECT COUNT(*) FROM logi_rows WHERE submission_id = $1 AND COALESCE(sea_cost,0) + COALESCE(air_cost,0) > 0) AS n`, [s.id])).rows[0];
+      if (Number(used.n) || Number(s.invoice_total || 0)) fail(409, '입력한 금액이나 올린 파일이 있습니다. 지운 뒤에 "진행 건 없음"을 눌러 주세요.');
+      await db.query('DELETE FROM logi_rows WHERE submission_id = $1', [s.id]);
+      await db.query("UPDATE logi_submissions SET status = 'submitted', submitted_at = NOW(), unlock_requested = FALSE, no_case = TRUE, no_case_by = $2, invoice_total = NULL WHERE id = $1", [s.id, email]);
+      await db.query('DELETE FROM logi_checks WHERE forwarder_id = $1 AND month = $2', [forwarderId, month]);
+      await log(db, month, forwarderId, 'no_case', email);
+    });
+  }
+
+  async function cancelNoCase(forwarderId, month, email) {
+    const r = await pool.query("UPDATE logi_submissions SET status = 'draft', no_case = FALSE, no_case_by = NULL, submitted_at = NULL WHERE forwarder_id = $1 AND month = $2 AND no_case", [forwarderId, month]);
+    if (!r.rowCount) fail(409, '"진행 건 없음"으로 표시된 건이 없습니다.');
+    await log(pool, month, forwarderId, 'no_case_cancel', email);
+  }
+
   router.get('/meta', (req, res) => {
     res.json({ countries: COUNTRY_NAMES, lastMonth: lastMonth(), tolerance: TOLERANCE });
   });
@@ -301,6 +322,31 @@ export function createLogisticsRouter({ pool, authenticateToken, sendMail }) {
       .then(data => data.vendors.find(v => v.id === req.vendor.id))
       .then(vendor => vendor && notifyCheckers({ pool, sendMail, vendor, month }))
       .catch(e => console.error('[물류비 확인 요청 메일]', e.text || e.message));
+  });
+
+  router.post('/my/:month/no-case', vendorOnly, async (req, res) => {
+    const month = checkMonth(req.params.month);
+    await markNoCase(req.vendor.id, month, req.user.email);
+    res.json({ message: '"진행 건 없음"으로 제출했습니다.' });
+    notifyNoCase({ pool, sendMail, vendor: req.vendor, month })
+      .catch(e => console.error('[물류비 진행 건 없음 메일]', e.text || e.message));
+  });
+
+  router.delete('/my/:month/no-case', vendorOnly, async (req, res) => {
+    await cancelNoCase(req.vendor.id, checkMonth(req.params.month), req.user.email);
+    res.json({ message: '"진행 건 없음"을 취소했습니다.' });
+  });
+
+  // 업체가 메일로만 알려 온 경우 담당자가 대신 표시한다
+  router.post('/admin/no-case/:id/:month', can('status', 'e'), async (req, res) => {
+    if (!(await pool.query('SELECT 1 FROM logi_vendors WHERE id = $1', [req.params.id])).rows.length) fail(404, '업체가 없습니다.');
+    await markNoCase(req.params.id, checkMonth(req.params.month), req.user.email);
+    res.json({ message: '"진행 건 없음"으로 표시했습니다.' });
+  });
+
+  router.delete('/admin/no-case/:id/:month', can('status', 'e'), async (req, res) => {
+    await cancelNoCase(req.params.id, checkMonth(req.params.month), req.user.email);
+    res.json({ message: '"진행 건 없음" 표시를 취소했습니다.' });
   });
 
   router.post('/my/:month/unlock-request', vendorOnly, async (req, res) => {
@@ -406,14 +452,16 @@ export function createLogisticsRouter({ pool, authenticateToken, sendMail }) {
       const mine = rows.rows.filter(r => r.forwarder_id === v.id);
       const sum = mine.reduce((t, r) => t + Number(r.sea_cost || 0) + Number(r.air_cost || 0), 0);
       const invoice = num(s?.invoice_total);
+      const noCase = !!s?.no_case;
       return {
         id: v.id, name: v.name, email: v.emails.join(', '), countries,
         status: !s ? 'none' : s.status,
         unlock_requested: !!s?.unlock_requested,
+        noCase,
         sum, invoice,
         fileNames: names.filter(n => n.forwarder_id === v.id).map(n => n.filename),
         files: s ? (files.rows.find(f => f.submission_id === s.id)?.n || 0) : 0,
-        verdict: isReference(v.name) ? { code: 'ref', label: '참고', diff: null } : verdict(sum, invoice)
+        verdict: noCase ? { code: 'nocase', label: '진행 건 없음', diff: null } : isReference(v.name) ? { code: 'ref', label: '참고', diff: null } : verdict(sum, invoice)
       };
     });
     const targets = list.filter(v => v.countries.length || v.status !== 'none');
@@ -452,7 +500,7 @@ export function createLogisticsRouter({ pool, authenticateToken, sendMail }) {
 
   router.post('/admin/unlock/:id/:month', can('status', 'e'), async (req, res) => {
     const month = checkMonth(req.params.month);
-    const r = await pool.query("UPDATE logi_submissions SET status = 'draft', unlock_requested = FALSE WHERE forwarder_id = $1 AND month = $2 AND status = 'submitted'", [req.params.id, month]);
+    const r = await pool.query("UPDATE logi_submissions SET status = 'draft', unlock_requested = FALSE, no_case = FALSE, no_case_by = NULL WHERE forwarder_id = $1 AND month = $2 AND status = 'submitted'", [req.params.id, month]);
     if (!r.rowCount) fail(409, '제출된 건이 없습니다.');
     await log(pool, month, req.params.id, 'unlock', req.user.email);
     res.json({ message: '잠금을 해제했습니다.' });

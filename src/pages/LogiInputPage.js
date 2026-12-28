@@ -56,12 +56,15 @@ export async function renderLogiInputPage(container) {
     setTitles(data.fee);
     const unused = meta.countries.filter(c => !data.rows.some(r => r.country === c));
     const badge = locked() ? '<span class="logi-pill green">제출 완료 (잠금)</span>' : '<span class="logi-pill yellow">작성 중</span>';
+    if (data.no_case) return renderNoCase();
     container.innerHTML = `<div class="logi-page">
       <div class="logi-title">
         <h1>${monthLabel(month)} ${NAMES[data.fee]?.heading || '물류비'} 입력</h1>${badge}
         <span class="logi-push logi-actions"><b>${esc(data.vendor)}</b>
           <input type="month" id="logi-month" class="form-input logi-auto" value="${month}" max="${meta.lastMonth}" aria-label="월 선택"></span>
       </div>
+      ${locked() ? '' : `<section class="logi-card"><div class="logi-line"><span>${monthLabel(month)}에 진행한 건이 없으면 아래를 입력하지 말고 이 버튼만 눌러 주세요.</span>
+        <button class="btn btn-secondary" id="logi-nocase">이번 달 진행 건 없음</button></div></section>`}
       <div class="logi-layout">
         <div>
           ${data.fee ? feeCard() : `<section class="logi-card">
@@ -117,6 +120,20 @@ export async function renderLogiInputPage(container) {
       </div></div>`;
     bind();
     update();
+  }
+
+  function renderNoCase() {
+    container.innerHTML = `<div class="logi-page">
+      <div class="logi-title">
+        <h1>${monthLabel(month)} ${NAMES[data.fee]?.heading || '물류비'} 입력</h1><span class="logi-pill green">진행 건 없음</span>
+        <span class="logi-push logi-actions"><b>${esc(data.vendor)}</b>
+          <input type="month" id="logi-month" class="form-input logi-auto" value="${month}" max="${meta.lastMonth}" aria-label="월 선택"></span>
+      </div>
+      <section class="logi-card"><h3>"진행 건 없음"으로 제출했습니다</h3>
+        <p>${new Date(data.submitted_at).toLocaleString('ko-KR')} 제출. 더 입력하실 것은 없습니다.</p>
+        <p class="logi-note">잘못 눌렀거나 진행 건이 있으면 취소한 뒤 입력해 주세요.</p>
+        <button class="btn btn-secondary" id="logi-nocase-cancel">"진행 건 없음" 취소</button></section></div>`;
+    bind();
   }
 
   // 합계·차이·제출 버튼을 입력 즉시 다시 계산
@@ -251,6 +268,13 @@ export async function renderLogiInputPage(container) {
     on('#logi-submit', 'click', async () => {
       if (!confirm('제출하면 수정할 수 없습니다. 제출할까요?')) return;
       if (await run(() => logiSend('POST', `/my/${month}/submit`, payload()), '제출했습니다.')) await load();
+    });
+    on('#logi-nocase', 'click', async () => {
+      if (!confirm(`${monthLabel(month)}에 진행한 건이 없다고 제출할까요?`)) return;
+      if (await run(async () => { await saveDraft(); await logiSend('POST', `/my/${month}/no-case`); }, '"진행 건 없음"으로 제출했습니다.')) await load();
+    });
+    on('#logi-nocase-cancel', 'click', async () => {
+      if (await run(() => logiSend('DELETE', `/my/${month}/no-case`), '취소했습니다.')) await load();
     });
     on('#logi-unlock', 'click', async () => {
       if (await run(() => logiSend('POST', `/my/${month}/unlock-request`), '잠금 해제를 요청했습니다.')) await load();

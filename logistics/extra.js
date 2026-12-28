@@ -157,7 +157,8 @@ export async function buildChecks(pool, month) {
       seaTotal: mine.reduce((t, r) => t + r.sea_cost, 0), airTotal: mine.reduce((t, r) => t + r.air_cost, 0),
       items, orphans, air, pending,
       coFee: mine.reduce((t, r) => t + r.co_fee, 0), declFee: mine.reduce((t, r) => t + r.decl_fee, 0), etcFee: mine.reduce((t, r) => t + r.etc_fee, 0),
-      done: submitted && !unowned && !pending && air.every(a => a.reason),
+      noCase: !!s.no_case,
+      done: submitted && !s.no_case && !unowned && !pending && air.every(a => a.reason),
       taxEmails: vi?.tax_emails || [],
       mails: mails.filter(m => m.forwarder_id === s.forwarder_id),
       tax: taxes.filter(t => t.forwarder_id === s.forwarder_id).map(t => t.kind),
@@ -404,7 +405,7 @@ export function registerExtra(router, { pool, authenticateToken, sendMail }) {
     const countries = me ? (await q('SELECT country FROM logi_member_countries WHERE member_id = $1 AND from_month <= $2 AND (to_month IS NULL OR to_month >= $2)', [me.id, month])).map(r => r.country) : [];
     const items = data.vendors.flatMap(v => {
       const base = { forwarderId: v.id, vendor: v.name, type: v.type, submittedAt: v.submittedAt, total: v.seaTotal + v.airTotal, invoice: v.invoice, files: v.files || [] };
-      if (!v.submitted) return [{ ...base, files: [], kind: 'sea', countries: [], state: 'none', memo: '', reasons: [], member: '', mine: false, peers: [] }];
+      if (!v.submitted || v.noCase) return [{ ...base, files: [], kind: 'sea', countries: [], state: v.noCase ? 'nocase' : 'none', memo: '', reasons: [], member: '', mine: false, peers: [] }];
       const every = [...v.items, ...(v.orphans || [])];
       return ['sea', 'air'].flatMap(kind => {
         const list = every.filter(i => i.kind === kind);
