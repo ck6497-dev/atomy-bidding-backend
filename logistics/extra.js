@@ -75,6 +75,7 @@ export async function initExtraDB(pool) {
     CREATE TABLE IF NOT EXISTS logi_packing (code VARCHAR(100) PRIMARY KEY, data JSONB NOT NULL);
     CREATE TABLE IF NOT EXISTS logi_shipment (code VARCHAR(100) PRIMARY KEY, data JSONB NOT NULL);
     ALTER TABLE logi_uploads ADD COLUMN IF NOT EXISTS period VARCHAR(30);
+    ALTER TABLE logi_members ADD COLUMN IF NOT EXISTS proxy BOOLEAN NOT NULL DEFAULT FALSE;
     CREATE TABLE IF NOT EXISTS logi_vendor_members (
       forwarder_id VARCHAR(50) NOT NULL, member_id INT NOT NULL, PRIMARY KEY (forwarder_id, member_id)
     );
@@ -106,6 +107,7 @@ export async function buildChecks(pool, month) {
   ]);
   subs.sort(fixedOrder);
   const checkers = await vendorCheckers(pool);
+  const proxies = await q('SELECT id, name FROM logi_members WHERE proxy AND active ORDER BY id', []);
   const unassigned = new Set();
   const vendors = subs.map(s => {
     const mine = rows.filter(r => r.submission_id === s.id).map(r => ({
@@ -120,12 +122,13 @@ export async function buildChecks(pool, month) {
       for (const r of mine) {
         for (const [kind, on] of [['sea', r.sea_cost > 0], ['air', r.air_cost > 0 || r.air_bl > 0]]) {
           if (!on) continue;
-          const owners = checkers.get(s.forwarder_id) || members.filter(m => m.country === r.country);
+          let owners = checkers.get(s.forwarder_id) || members.filter(m => m.country === r.country);
           if (!owners.length) {
             unassigned.add(r.country);
             let item = orphans.find(i => i.kind === kind);
             if (!item) orphans.push(item = { memberId: null, member: '담당자 없음', kind, countries: [], state: 'wait', memo: '', at: null });
             item.countries.push(r);
+            owners = proxies;
           }
           for (const m of owners) {
             let item = items.find(i => i.memberId === m.id && i.kind === kind);
@@ -143,7 +146,7 @@ export async function buildChecks(pool, month) {
       reason: reasons.find(x => x.forwarder_id === s.forwarder_id && x.country === r.country)?.reason || ''
     }));
     const pending = items.filter(i => i.state !== 'ok').length;
-    const unowned = !checkers.has(s.forwarder_id) && mine.some(r => (r.sea_cost > 0 || r.air_cost > 0 || r.air_bl > 0) && !members.some(m => m.country === r.country));
+    const unowned = !proxies.length && !checkers.has(s.forwarder_id) && mine.some(r => (r.sea_cost > 0 || r.air_cost > 0 || r.air_bl > 0) && !members.some(m => m.country === r.country));
     return {
       id: s.forwarder_id, name: s.name, type: vi?.type || 'forwarder', submitted, submittedAt: s.submitted_at,
       invoice: s.invoice_total === null ? null : Number(s.invoice_total),
@@ -411,34 +414,43 @@ export function registerExtra(router, { pool, authenticateToken, sendMail }) {
         if (others.length) {
           const owners = rest.filter(i => i.countries.some(c => others.some(o => o.country === c.country)));
           const state = owners.some(i => i.state === 'problem') ? 'problem' : owners.every(i => i.state === 'ok') ? 'ok' : 'wait';
-          out.push(make(owners[0], { countries: others, mine: false, state, memo: owners.map(i => i.memo).filter(Boolean).join(' / '), member: [...new Set(owners.map(i => i.member))].join(', ') }));
+          const proxied = !!me?.proxy && rest.some(i => String(i.memo).startsWith(`${me.name} 대신 확인`));
+          out.push(make(owners[0], { countries: others, mine: false, proxied, state, memo: owners.map(i => i.memo).filter(Boolean).join(' / '), member: [...new Set(owners.map(i => i.member))].join(', ') }));
         }
         return out;
       });
     });
-    res.json({ items, countries, all: true, registered: !!me });
+    res.json({ items, countries, all: true, registered: !!me, proxy: !!me?.proxy });
   });
 
   router.post('/checks/:month', need('checks', 'e'), async (req, res) => {
     const month = checkMonth(req.params.month);
-    const { forwarderId, kind, state, memo, reasons } = req.body;
+    const { forwarderId, kind, state, memo, reasons, proxy } = req.body;
     const me = req.access.member;
     const vendor = (await buildChecks(pool, month)).vendors.find(v => v.id === forwarderId);
-    const item = me && vendor?.items.find(i => i.memberId === me.id && i.kind === kind);
-    if (!item) fail(404, '내 확인 항목이 아닙니다.');
+    if (proxy && !me?.proxy) fail(403, '담당자 대신 확인할 권한이 없습니다.');
+    // proxy: 다른 담당자의 항목을 대신 처리한다. 이미 확인한 담당자의 기록은 건드리지 않는다
+    const by = `${me?.name} 대신 확인`;
+    const all = (vendor?.items || []).filter(i => i.kind === kind);
+    const targets = !me ? [] : !proxy ? all.filter(i => i.memberId === me.id)
+      : all.filter(i => i.memberId !== me.id && (state === 'wait' ? String(i.memo).startsWith(by) : i.state !== 'ok'));
+    if (!targets.length) fail(404, proxy ? '대신 처리할 항목이 없습니다.' : '내 확인 항목이 아닙니다.');
     if (!['ok', 'problem', 'wait'].includes(state)) fail(400, '상태가 올바르지 않습니다.');
     if (state === 'problem' && !String(memo || '').trim()) fail(400, '문제 내용을 적어 주세요.');
     if (kind === 'air') {
-      for (const c of item.countries) {
+      for (const c of new Map(targets.flatMap(i => i.countries).map(c => [c.country, c])).values()) {
         const text = String(reasons?.[c.country] || '').trim();
         if (text) await q(`INSERT INTO logi_air_reasons VALUES ($1,$2,$3,$4) ON CONFLICT (month, forwarder_id, country) DO UPDATE SET reason = $4`, [month, forwarderId, c.country, text]);
         else if (state === 'ok' && !vendor.air.find(a => a.country === c.country)?.reason) fail(400, `${c.country} AIR 사유를 입력해 주세요.`);
       }
     }
-    await q(`INSERT INTO logi_checks (month, forwarder_id, member_id, kind, state, memo) VALUES ($1,$2,$3,$4,$5,$6)
-             ON CONFLICT (month, forwarder_id, member_id, kind) DO UPDATE SET state = $5, memo = $6, at = NOW()`,
-    [month, forwarderId, me.id, kind, state, String(memo || '').slice(0, 1000) || null]);
-    await q('INSERT INTO logi_history (month, forwarder_id, action, by_email, note) VALUES ($1,$2,$3,$4,$5)', [month, forwarderId, `check_${state}`, req.user.email, kind]);
+    const note = [proxy ? by : '', String(memo || '').trim()].filter(Boolean).join(': ').slice(0, 1000) || null;
+    for (const t of targets) {
+      await q(`INSERT INTO logi_checks (month, forwarder_id, member_id, kind, state, memo) VALUES ($1,$2,$3,$4,$5,$6)
+               ON CONFLICT (month, forwarder_id, member_id, kind) DO UPDATE SET state = $5, memo = $6, at = NOW()`,
+      [month, forwarderId, t.memberId, kind, state, note]);
+    }
+    await q('INSERT INTO logi_history (month, forwarder_id, action, by_email, note) VALUES ($1,$2,$3,$4,$5)', [month, forwarderId, `check_${state}`, req.user.email, proxy ? `${kind} (대신: ${targets.map(t => t.member).join(', ')})` : kind]);
     res.json({ message: '저장했습니다.' });
   });
 
@@ -531,6 +543,7 @@ export function registerExtra(router, { pool, authenticateToken, sendMail }) {
       const values = [name.trim(), email || null, role, clean && JSON.stringify(clean), active !== false];
       if (memberId) await q('UPDATE logi_members SET name=$1, email=$2, role=$3, perms=$4, active=$5 WHERE id=$6', [...values, memberId]);
       else memberId = (await q('INSERT INTO logi_members (name, email, role, perms, active) VALUES ($1,$2,$3,$4,$5) RETURNING id', values))[0].id;
+      if (typeof req.body.proxy === 'boolean') await q('UPDATE logi_members SET proxy = $2 WHERE id = $1', [memberId, req.body.proxy]);
       if (email && active !== false) await ensureAccount(email, role, created);
       // 중지하면 내부 담당자 계정의 로그인을 막는다
       if (email && active === false) await q(`DELETE FROM users WHERE LOWER(email) = $1 AND role = 'staff'`, [email]);

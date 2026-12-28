@@ -33,7 +33,7 @@ export async function renderChecks(container, me) {
           ${data.items.map((i, n) => `<button class="logi-item ${n === selected ? 'active' : ''}" data-n="${n}">
             <b>${esc(i.vendor)}</b><span class="logi-pill ${{ ok: 'green', wait: 'yellow', problem: 'red', none: '' }[i.state]}">${STATE[i.state]}</span>
             <small>${i.state === 'none' ? '아직 제출 전' : `${kindName(i)} · ${i.countries.map(c => esc(c.country)).join(', ')}${data.all ? ` · 담당 ${esc(i.member)}` : ''}`}</small></button>`).join('') || '<p class="logi-note">확인할 항목이 없습니다. 업체가 제출하면 생깁니다.</p>'}
-          <p class="logi-note" style="margin:8px 0 0">${data.all ? '모든 업체가 보입니다. 다른 담당자의 항목은 보기만 할 수 있습니다.' : '내 담당이 아닌 업체와 국가는 이 목록에 나오지 않습니다.'} AIR가 없는 달에는 AIR 항목이 만들어지지 않습니다.</p>
+          <p class="logi-note" style="margin:8px 0 0">${data.proxy ? '모든 업체가 보입니다. 다른 담당자의 항목은 말이나 메일로 확인받은 뒤 대신 처리할 수 있습니다.' : data.all ? '모든 업체가 보입니다. 다른 담당자의 항목은 보기만 할 수 있습니다.' : '내 담당이 아닌 업체와 국가는 이 목록에 나오지 않습니다.'} AIR가 없는 달에는 AIR 항목이 만들어지지 않습니다.</p>
         </section>
         ${item?.state === 'none' ? `<section class="logi-card"><h3>${esc(item.vendor)}</h3><p class="logi-note">${monthLabel(month)} 자료를 아직 제출하지 않았습니다. 업체가 제출하면 금액과 파일이 여기에 나옵니다.</p></section>` : item ? `<section class="logi-card">
           <div class="logi-card-head"><h3>${esc(item.vendor)} · ${kindName(item)}</h3><span class="logi-note" style="margin:0">${monthLabel(month)} · 제출 ${new Date(item.submittedAt).toLocaleString('ko-KR')}</span></div>
@@ -46,7 +46,7 @@ export async function renderChecks(container, me) {
               ${Math.abs(item.invoice - item.total) <= meta.tolerance ? `<span class="logi-pill green">${isBroker(item) || isWarehouse(item) ? '거래명세서' : '인보이스'} 총액과 일치</span>` : `<span class="logi-pill red">${isBroker(item) || isWarehouse(item) ? '거래명세서' : '인보이스'} 총액 ${won(item.invoice)}원과 차이</span>`}</div>
           </div>
           ${item.files.map(f => `<div class="logi-box logi-line"><b>${esc(f.filename)}</b><button class="btn btn-sm btn-secondary" data-open="${f.id}" data-name="${esc(f.filename)}">열어 보기</button></div>`).join('')}
-          ${item.kind === 'air' ? item.reasons.map(a => `<div class="logi-field"><label>${esc(a.country)} · AIR ${won(a.amount)}원 <span class="logi-pill red">사유 필요</span></label><input class="logi-input" data-reason="${esc(a.country)}" ${item.mine ? '' : 'readonly'} value="${esc(a.reason)}" placeholder="사유를 입력해야 확인했습니다 버튼이 켜집니다"></div>`).join('') : ''}
+          ${item.kind === 'air' ? item.reasons.map(a => `<div class="logi-field"><label>${esc(a.country)} · AIR ${won(a.amount)}원 <span class="logi-pill red">사유 필요</span></label><input class="logi-input" data-reason="${esc(a.country)}" ${item.mine || data.proxy ? '' : 'readonly'} value="${esc(a.reason)}" placeholder="사유를 입력해야 확인했습니다 버튼이 켜집니다"></div>`).join('') : ''}
           ${item.memo ? `<p class="logi-error">메모: ${esc(item.memo)}</p>` : ''}
           <div class="logi-box"><b>확인 방법</b><div>1. 업체가 보낸 ${isBroker(item) || isWarehouse(item) ? '거래명세서' : '인보이스'} 또는 세금계산서 메일을 연 뒤 승인 버튼을 누릅니다.</div><div>2. 위 금액이 ${isBroker(item) || isWarehouse(item) ? '거래명세서' : '인보이스'}와 맞는지 봅니다.</div><div>3. 아래 "확인했습니다"를 누릅니다. 누른 사람과 시각이 기록됩니다.</div></div>
           ${item.mine ? `<div class="logi-actions">
@@ -54,6 +54,10 @@ export async function renderChecks(container, me) {
             <button class="btn btn-secondary" id="logi-later">나중에 하기</button>
             <button class="btn btn-danger" data-state="problem">문제 있음</button>
             ${item.state !== 'wait' ? '<button class="logi-textbtn" data-state="wait">확인 취소</button>' : ''}
+          </div>` : data.proxy ? `<p class="logi-note"><b>${esc(item.member)}</b> 담당 항목입니다. 말이나 메일로 확인받았으면 대신 눌러 주세요.</p>
+          <div class="logi-actions">
+            ${item.state !== 'ok' ? '<button class="btn btn-primary" data-state="ok">담당자 대신 확인했습니다</button>' : ''}
+            ${item.proxied ? '<button class="logi-textbtn" data-state="wait">대신 확인 취소</button>' : ''}
           </div>` : `<p class="logi-note"><b>${esc(item.member)}</b> 담당 항목이라 보기만 할 수 있습니다.</p>`}
           <p class="logi-note" style="margin:8px 0 0">금액이 다르면 "문제 있음"으로 내용을 적어 남겨 주세요.</p>
         </section>` : ''}
@@ -71,8 +75,9 @@ export async function renderChecks(container, me) {
       const state = b.dataset.state;
       const memo = state === 'problem' ? prompt('어떤 문제인지 적어 주세요.') : '';
       if (state === 'problem' && !memo?.trim()) return;
+      if (!item.mine && !confirm(state === 'ok' ? `${item.vendor}: ${item.member} 담당 항목을 대신 확인 처리할까요?` : `${item.vendor}: 대신 확인한 것을 취소할까요?`)) return;
       const reasons = Object.fromEntries([...container.querySelectorAll('[data-reason]')].map(i => [i.dataset.reason, i.value]));
-      if (await run(() => logiSend('POST', `/checks/${month}`, { forwarderId: item.forwarderId, kind: item.kind, state, memo, reasons }), '저장했습니다.')) await run(load);
+      if (await run(() => logiSend('POST', `/checks/${month}`, { forwarderId: item.forwarderId, kind: item.kind, state, memo, reasons, proxy: !item.mine }), '저장했습니다.')) await run(load);
     }));
   }
   await run(load);
