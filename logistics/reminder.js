@@ -1,8 +1,8 @@
 import { isWorkday } from './holidays.js';
+import { esc, wrap, p, section, table, steps, link, footer, flow } from './mailStyle.js';
 
 // 매월 말 업체에 입력 요청 메일을 자동으로 보낸다. 기본은 꺼져 있고 화면에서 켠다
 const SITE = process.env.SITE_URL || 'https://atomy-bidding-backend.onrender.com';
-const esc = v => String(v ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 // before: 그 달의 마지막 영업일에서 몇 영업일 앞에 보낼지
 export const DEFAULTS = { on: false, before: 5 };
 
@@ -18,14 +18,15 @@ export function reminderMail(name, type, month, invoiceEmail) {
   const [y, m] = month.split('-').map(Number);
   return {
     subject: `[애터미] ${y}년 ${m}월 ${what.item} 입력 요청`,
-    html: `<p>${esc(name)} 담당자님, 안녕하세요. 애터미 물류팀입니다.</p>
-<p><b>${y}년 ${m}월 ${what.item}</b>를 <b>월 마감 후 가능한 한 빨리</b> 입력해 주세요.</p>
-<ul><li><b>입력 기한:</b> 월 마감 후 가능한 한 빨리</li><li><b>대상 월:</b> ${y}년 ${m}월</li><li><b>접속 주소:</b> <a href="${SITE}">${SITE}</a></li></ul>
-<p><b>입력 방법</b></p>
-<ol><li>받으신 계정으로 로그인하고, 화면의 월이 ${y}년 ${m}월인지 확인합니다.</li>${what.steps.map(s => `<li>${s}</li>`).join('')}</ol>
-<p><b>진행 절차:</b> 사이트에 입력·제출 → 애터미 해외물류팀 담당자가 확인(컨펌) → 확인이 끝나면 세금계산서 발행 요청 메일을 보내드립니다.<br>앞으로 마감 메일은 따로 보내 주지 않으셔도 됩니다.</p>
-<p><b>세금계산서 발행 시 부탁드립니다 (확인 완료 후)</b><br>■ 발행 방식: <b>정발행(국세청 자동승인)</b> — 다른 방식은 내부 처리가 많이 늦어집니다.<br>■ 받을 이메일: <b>${esc(invoiceEmail || '')}</b></p>
-<p>이미 제출하셨다면 이 메일은 넘기셔도 됩니다. 궁금하신 점은 이 메일로 회신해 주세요. 감사합니다.</p>`
+    html: wrap(
+      p(`${esc(name)} 담당자님, 안녕하세요. 애터미 물류팀입니다.`),
+      p(`<b>${y}년 ${m}월 ${what.item}</b> 입력을 부탁드립니다.`),
+      section('입력 안내', table([['대상 월', `${y}년 ${m}월`], ['입력 기한', '<b>월 마감 후 가능한 한 빨리</b>'], ['접속 주소', link(SITE)]])),
+      section('입력 방법', steps([`받으신 계정으로 로그인하고, 화면의 월이 ${y}년 ${m}월인지 확인합니다.`, ...what.steps])),
+      flow(),
+      section('세금계산서 발행 시 부탁드립니다 (확인 완료 후)', table([['발행 방식', '<b>정발행(국세청 자동승인)</b><br>다른 방식은 내부 처리가 많이 늦어집니다.'], ['받을 이메일', `<b>${esc(invoiceEmail || '')}</b>`]])),
+      footer('이미 제출하셨다면 이 메일은 넘기셔도 됩니다.<br>궁금하신 점은 이 메일로 회신해 주세요. 감사합니다.')
+    )
   };
 }
 
@@ -98,12 +99,13 @@ export async function notifyTeam({ pool, sendMail, month, sent, failed = [], sen
   if (!emails.length) return [];
   const [y, m] = month.split('-').map(Number);
   const skipped = (await candidates(pool, month)).filter(v => v.submitted || !v.emails?.length);
-  const list = items => `<ul>${items.map(t => `<li>${t}</li>`).join('')}</ul>`;
-  const html = `<p><b>월 물류비 입력 요청 메일 발송 결과</b><br>대상 월: ${y}년 ${m}월</p>
-<p>아래 업체 ${sent.length}곳에 안내 메일을 발송했습니다.</p>${list(sent.map(v => `${esc(v.name)} (${esc(v.emails.join(', '))})`))}
-${failed.length ? `<p><b>발송 실패 ${failed.length}곳</b></p>${list(failed.map(esc))}` : ''}
-${skipped.length ? `<p>보내지 않은 업체 ${skipped.length}곳</p>${list(skipped.map(v => `${esc(v.name)} (${v.submitted ? '이미 제출함' : '로그인 계정 없음'})`))}` : ''}
-<p><a href="${SITE}">${SITE}</a></p>`;
+  const html = wrap(
+    p(`<b>${y}년 ${m}월</b> 물류비 입력 요청 메일 발송 결과입니다.`),
+    section(`발송한 업체 ${sent.length}곳`, table(sent.map(v => [esc(v.name), esc(v.emails.join(', '))]))),
+    failed.length ? section(`발송 실패 ${failed.length}곳`, table(failed.map(n => [esc(n), '다시 보내 주세요']))) : '',
+    skipped.length ? section(`보내지 않은 업체 ${skipped.length}곳`, table(skipped.map(v => [esc(v.name), v.submitted ? '이미 제출함' : '로그인 계정 없음']))) : '',
+    footer(link(SITE))
+  );
   try {
     await sendMail(emails.join(', '), `[Atomy] 물류비 입력 요청 메일 발송 완료: ${y}년 ${m}월`, html, sender);
   } catch (e) {
@@ -147,10 +149,12 @@ export async function notifyCheckers({ pool, sendMail, vendor, month }) {
   if (!ids.length) return [];
   const emails = (await pool.query("SELECT LOWER(email) AS email FROM logi_members WHERE id = ANY($1::int[]) AND active AND email IS NOT NULL ORDER BY proxy DESC, id", [ids])).rows.map(r => r.email);
   if (!emails.length) return [];
-  const [y, m] = month.split('-').map(Number), link = `${SITE}/#/logi-checks`;
-  await sendMail(emails.join(', '), `[물류비 확인 요청] ${vendor.name} ${y}년 ${m}월분 제출`, `<p>안녕하세요.<br><b>${esc(vendor.name)}</b>에서 <b>${y}년 ${m}월분</b>을 제출했습니다.</p>
-<p>내 확인 목록에서 금액과 첨부 파일을 보고 "확인했습니다"를 눌러 주세요.</p>
-<p><a href="${link}">${link}</a></p>`, emails[0]);
+  const [y, m] = month.split('-').map(Number), link_ = `${SITE}/#/logi-checks`;
+  await sendMail(emails.join(', '), `[물류비 확인 요청] ${vendor.name} ${y}년 ${m}월분 제출`, wrap(
+    p('안녕하세요.'),
+    section('확인 요청', table([['업체', `<b>${esc(vendor.name)}</b>`], ['대상 월', `${y}년 ${m}월`], ['확인하기', link(link_)]])),
+    footer('내 확인 목록에서 금액과 첨부 파일을 보고 "확인했습니다"를 눌러 주세요.')
+  ), emails[0]);
   await pool.query("INSERT INTO logi_mail_log (month, forwarder_id, receivers, by_email, kind) VALUES ($1,$2,$3,'자동 발송','check')", [month, vendor.id, emails.join(', ')]);
   return emails;
 }
