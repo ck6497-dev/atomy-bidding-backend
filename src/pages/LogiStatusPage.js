@@ -64,15 +64,17 @@ export async function renderLogiStatusPage(container) {
               ${list.map(v => `<tr>
                 <td><button class="logi-link" data-detail="${esc(v.id)}">${esc(v.name)}</button></td>
                 <td>${v.countries.length > 3 ? `${v.countries.slice(0, 3).map(esc).join(', ')} 외 ${v.countries.length - 3}` : v.countries.map(esc).join(', ')}</td>
-                <td><span class="logi-pill ${pill[v.status]}">${STATUS[v.status]}</span>${v.unlock_requested ? '<br><small class="logi-error">잠금 해제 요청</small>' : ''}</td>
-                <td class="logi-right">${v.status === 'none' ? '–' : won(v.sum)}</td>
+                <td><span class="logi-pill ${pill[v.status]}">${v.noCase ? '진행 건 없음' : STATUS[v.status]}</span>${v.unlock_requested ? '<br><small class="logi-error">잠금 해제 요청</small>' : ''}</td>
+                <td class="logi-right">${v.status === 'none' || v.noCase ? '–' : won(v.sum)}</td>
                 <td class="logi-right">${won(v.invoice) || '–'}</td>
                 <td class="logi-right">${v.verdict.diff === null ? '–' : won(v.verdict.diff)}</td>
-                <td class="logi-nowrap">${v.files ? '업로드됨' : '미업로드'}</td>
+                <td class="logi-nowrap">${v.noCase ? '–' : v.files ? '업로드됨' : '미업로드'}</td>
                 <td><span class="logi-pill ${{ ok: 'green', check: 'red', ref: 'blue' }[v.verdict.code] || ''}">${v.verdict.label}</span></td>
                 <td><span class="logi-actions">
-                  ${v.status === 'submitted' ? `<button class="btn btn-sm btn-danger" data-unlock="${esc(v.id)}">잠금 해제</button>` : ''}
-                  ${v.status !== 'none' ? `<button class="btn btn-sm btn-secondary" data-rewrite="${esc(v.id)}">재작성 요청</button>` : ''}
+                  ${v.noCase ? `<button class="btn btn-sm btn-secondary" data-nocasecancel="${esc(v.id)}">"진행 건 없음" 취소</button>` : ''}
+                  ${v.status !== 'submitted' && !v.sum && !v.invoice && !v.files ? `<button class="btn btn-sm btn-secondary" data-nocase="${esc(v.id)}" title="업체가 메일 등으로 진행 건이 없다고 알려 온 경우">진행 건 없음</button>` : ''}
+                  ${v.status === 'submitted' && !v.noCase ? `<button class="btn btn-sm btn-danger" data-unlock="${esc(v.id)}">잠금 해제</button>` : ''}
+                  ${v.status !== 'none' && !v.noCase ? `<button class="btn btn-sm btn-secondary" data-rewrite="${esc(v.id)}">재작성 요청</button>` : ''}
                   ${notice(v)}
                   ${countryButton(v)}
                 </span></td>
@@ -192,6 +194,14 @@ export async function renderLogiStatusPage(container) {
     each('unlock', async id => {
       if (!confirm(`${find(id).name}의 제출 잠금을 풀까요?`)) return;
       if (await run(() => logiSend('POST', `/admin/unlock/${id}/${month}`), '잠금을 해제했습니다.')) await load();
+    });
+    each('nocase', async id => {
+      if (!confirm(`${find(id).name}: ${monthLabel(month)} 진행 건 없음으로 표시할까요?`)) return;
+      if (await run(() => logiSend('POST', `/admin/no-case/${id}/${month}`), '표시했습니다.')) await load();
+    });
+    each('nocasecancel', async id => {
+      if (!confirm(`${find(id).name}: "진행 건 없음" 표시를 취소할까요?`)) return;
+      if (await run(() => logiSend('DELETE', `/admin/no-case/${id}/${month}`), '취소했습니다.')) await load();
     });
     each('rewrite', id => sendMails([find(id)], `[애터미] ${monthLabel(month)} 물류비 재작성 요청`, `${monthLabel(month)} 물류비 입력 내용을 확인하고 다시 작성해 주세요.`));
     each('remind', id => remind(find(id)));

@@ -23,6 +23,7 @@ export function reminderMail(name, type, month, invoiceEmail) {
       p(`<b>${y}년 ${m}월 ${what.item}</b> 입력을 부탁드립니다.`),
       section('입력 안내', table([['대상 월', `${y}년 ${m}월`], ['입력 기한', '<b>월 마감 후 가능한 한 빨리</b>'], ['접속 주소', link(SITE)]])),
       section('입력 방법', steps([`받으신 계정으로 로그인하고, 화면의 월이 ${y}년 ${m}월인지 확인합니다.`, ...what.steps])),
+      p('이번 달에 <b>진행 건이 없으면</b> 금액을 입력하지 말고, 로그인한 화면에서 <b>"이번 달 진행 건 없음"</b> 버튼만 눌러 주세요.'),
       flow(),
       section('세금계산서 발행 시 부탁드립니다 (확인 완료 후)', table([['발행 방식', '<b>정발행(국세청 자동승인)</b><br>다른 방식은 내부 처리가 많이 늦어집니다.'], ['받을 이메일', `<b>${esc(invoiceEmail || '')}</b>`]])),
       footer('이미 제출하셨다면 이 메일은 넘기셔도 됩니다.<br>궁금하신 점은 이 메일로 회신해 주세요. 감사합니다.')
@@ -70,7 +71,8 @@ export const targets = async (pool, month) => (await candidates(pool, month)).fi
 
 async function candidates(pool, month) {
   return (await pool.query(`SELECT v.id, v.name, v.emails, COALESCE(i.type, 'forwarder') AS type,
-      EXISTS (SELECT 1 FROM logi_submissions s WHERE s.forwarder_id = v.id AND s.month = $1 AND s.status = 'submitted') AS submitted
+      EXISTS (SELECT 1 FROM logi_submissions s WHERE s.forwarder_id = v.id AND s.month = $1 AND s.status = 'submitted') AS submitted,
+      EXISTS (SELECT 1 FROM logi_submissions s WHERE s.forwarder_id = v.id AND s.month = $1 AND s.no_case) AS no_case
     FROM logi_vendors v LEFT JOIN logi_vendor_info i ON i.forwarder_id = v.id
     WHERE COALESCE(i.active, TRUE) AND COALESCE(i.type, 'forwarder') <> 'other'
     ORDER BY v.name`, [month])).rows;
@@ -103,7 +105,7 @@ export async function notifyTeam({ pool, sendMail, month, sent, failed = [], sen
     p(`<b>${y}년 ${m}월</b> 물류비 입력 요청 메일 발송 결과입니다.`),
     section(`발송한 업체 ${sent.length}곳`, table(sent.map(v => [esc(v.name), esc(v.emails.join(', '))]))),
     failed.length ? section(`발송 실패 ${failed.length}곳`, table(failed.map(n => [esc(n), '다시 보내 주세요']))) : '',
-    skipped.length ? section(`보내지 않은 업체 ${skipped.length}곳`, table(skipped.map(v => [esc(v.name), v.submitted ? '이미 제출함' : '로그인 계정 없음']))) : '',
+    skipped.length ? section(`보내지 않은 업체 ${skipped.length}곳`, table(skipped.map(v => [esc(v.name), v.no_case ? '진행 건 없음' : v.submitted ? '이미 제출함' : '로그인 계정 없음']))) : '',
     footer(link(SITE))
   );
   try {
@@ -159,6 +161,26 @@ export async function notifyCheckers({ pool, sendMail, vendor, month }) {
   return emails;
 }
 
+// 업체가 "진행 건 없음"을 누르면 확인 담당자(없으면 국가 담당, 그것도 없으면 대리 확인자)에게 알린다
+export async function notifyNoCase({ pool, sendMail, vendor, month }) {
+  const q = (text, params) => pool.query(text, params).then(r => r.rows);
+  let found = await q('SELECT m.id, m.email FROM logi_vendor_members v JOIN logi_members m ON m.id = v.member_id WHERE v.forwarder_id = $1 AND m.active ORDER BY m.id', [vendor.id]);
+  if (!found.length) found = await q(`SELECT DISTINCT m.id, m.email FROM logi_members m JOIN logi_member_countries c ON c.member_id = m.id
+    WHERE c.country IN (SELECT country FROM logi_vendor_countries WHERE forwarder_id = $1
+      UNION SELECT CASE type WHEN 'broker' THEN '관세사' WHEN 'warehouse' THEN '부산항 물류센터' END FROM logi_vendor_info WHERE forwarder_id = $1) AND m.active AND c.from_month <= $2 AND (c.to_month IS NULL OR c.to_month >= $2) ORDER BY m.id`, [vendor.id, month]);
+  if (!found.length) found = await q('SELECT id, email FROM logi_members WHERE proxy AND active ORDER BY id', []);
+  const emails = found.map(r => String(r.email || '').toLowerCase()).filter(Boolean);
+  if (!emails.length) return [];
+  const [y, m] = month.split('-').map(Number);
+  await sendMail(emails.join(', '), `[물류비] ${vendor.name} ${y}년 ${m}월 진행 건 없음`, wrap(
+    p('안녕하세요.'),
+    section('진행 건 없음', table([['업체', `<b>${esc(vendor.name)}</b>`], ['대상 월', `${y}년 ${m}월`]])),
+    footer('따로 확인하실 것은 없습니다.')
+  ), emails[0]);
+  await q("INSERT INTO logi_mail_log (month, forwarder_id, receivers, by_email, kind) VALUES ($1,$2,$3,'자동 발송','check')", [month, vendor.id, emails.join(', ')]);
+  return emails;
+}
+
 const proxies = async pool => (await pool.query('SELECT id FROM logi_members WHERE proxy AND active')).rows;
 
 export function registerReminder(router, { pool, sendMail, need }) {
@@ -172,7 +194,7 @@ export function registerReminder(router, { pool, sendMail, need }) {
     const month = (next || ymd(kst(new Date()))).slice(0, 7);
     const all = await candidates(pool, month);
     const list = all.filter(v => !v.submitted && v.emails?.length);
-    const excluded = all.filter(v => !list.includes(v)).map(v => ({ name: v.name, reason: v.submitted ? '이미 제출함' : '로그인 계정 없음' }));
+    const excluded = all.filter(v => !list.includes(v)).map(v => ({ name: v.name, reason: v.no_case ? '진행 건 없음' : v.submitted ? '이미 제출함' : '로그인 계정 없음' }));
     const thisMonth = ymd(kst(new Date())).slice(0, 7);
     const upcoming = [0, 1, 2, 3, 4, 5, 6].map(n => sendDateOf(addMonth(thisMonth, n), setting.before)).filter(d => d >= ymd(kst(new Date()))).slice(0, 6);
     return { upcoming, excluded, on: setting.on, before: setting.before, by: setting.by || '', next, month, targets: list.map(v => ({ name: v.name, emails: v.emails })), preview: ['forwarder', 'broker', 'warehouse'].map(type => reminderMail('(업체명)', type, month, setting.by || viewer)) };
