@@ -221,7 +221,7 @@ export function createLogisticsRouter({ pool, authenticateToken, sendMail }) {
       await client.query('BEGIN');
       await client.query('INSERT INTO logi_submissions (forwarder_id, month) VALUES ($1, $2) ON CONFLICT (forwarder_id, month) DO NOTHING', [forwarderId, month]);
       const s = (await client.query('SELECT * FROM logi_submissions WHERE forwarder_id = $1 AND month = $2 FOR UPDATE', [forwarderId, month])).rows[0];
-      if (s.status === 'submitted') fail(409, '이미 제출했습니다. 수정하려면 잠금 해제를 요청해 주세요.');
+      if (s.status === 'submitted') fail(409, '이미 제출했습니다. 수정하려면 "제출 취소하고 수정하기"를 누르거나 잠금 해제를 요청해 주세요.');
       const result = await work(client, s);
       await client.query('UPDATE logi_submissions SET updated_at = NOW() WHERE id = $1', [s.id]);
       await client.query('COMMIT');
