@@ -1,4 +1,5 @@
 import { getToken, clearSession } from './store.js';
+import { showModal, closeModal } from './components/Modal.js';
 
 async function request(path, options = {}) {
   const headers = { Authorization: `Bearer ${getToken()}`, ...options.headers };
@@ -30,12 +31,49 @@ export const logiUpload = async (path, file) => (await request(path, {
   body: file
 })).json();
 
-export async function logiDownload(path, fallbackName) {
+// 저장 이름의 앞부분: 2026-12 → 2026년12월
+export const ym = m => `${m.slice(0, 4)}년${m.slice(5, 7)}월`;
+export const thisYm = () => ym(new Date(Date.now() + 9 * 3600 * 1000).toISOString());
+const cleanName = name => name.replace(/[\\/:*?"<>|]/g, '_');
+
+// 저장할 위치를 고르는 창(Chrome·Edge). id 가 같으면 지난번에 고른 폴더가 열린다
+// 창을 띄울 수 없는 브라우저는 null, 사용자가 취소하면 false
+async function pickFile(name) {
+  if (!window.showSaveFilePicker) return null;
+  const open = () => window.showSaveFilePicker({ id: 'logi-save', suggestedName: name });
+  try {
+    return await open();
+  } catch (e) {
+    if (e.name === 'AbortError') return false;
+    if (e.name !== 'SecurityError') return null;
+    // 사유 입력처럼 다른 창을 거치면 브라우저가 한 번 더 눌러 달라고 한다
+    return new Promise(resolve => {
+      const body = showModal({ title: '파일 저장', content: '<div class="modal-footer"><button class="btn btn-primary" id="logi-pick">저장 위치 고르기</button></div>' });
+      body.querySelector('#logi-pick').addEventListener('click', () => {
+        closeModal();
+        open().then(resolve, err => resolve(err.name === 'AbortError' ? false : null));
+      });
+    });
+  }
+}
+
+// saveName 을 주면 그 이름으로 저장 위치를 물어본다. 없으면 서버가 정한 이름으로 바로 내려받는다
+export async function logiDownload(path, fallbackName, saveName) {
+  const name = saveName && cleanName(saveName);
+  const target = name ? await pickFile(name) : null;
+  if (target === false) return;
   const res = await request(path);
+  const blob = await res.blob();
+  if (target) {
+    const out = await target.createWritable();
+    await out.write(blob);
+    await out.close();
+    return;
+  }
   const match = /filename\*=UTF-8''([^;]+)/.exec(res.headers.get('Content-Disposition') || '');
   const link = document.createElement('a');
-  link.href = URL.createObjectURL(await res.blob());
-  link.download = match ? decodeURIComponent(match[1]) : fallbackName;
+  link.href = URL.createObjectURL(blob);
+  link.download = name || (match ? decodeURIComponent(match[1]) : fallbackName);
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 10000);
 }

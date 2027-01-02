@@ -1,5 +1,5 @@
 // 과거 내역 조회, 기타 비용, 자료 관리
-import { logiGet, logiSend, logiUpload, logiDownload, esc, won, monthLabel } from '../../logiApi.js';
+import { logiGet, logiSend, logiUpload, logiDownload, esc, won, monthLabel, ym, thisYm } from '../../logiApi.js';
 import { run } from './index.js';
 import { excelGrid } from './grid.js';
 import { showToast } from '../../components/Toast.js';
@@ -63,7 +63,7 @@ export async function renderHistory(container) {
     on('#h-next', 'click', () => { page++; render(); });
     container.querySelectorAll('[data-view]').forEach(b => b.addEventListener('click', () => { view = b.dataset.view; page = 0; render(); }));
     container.querySelectorAll('[data-download]').forEach(b => b.addEventListener('click', () =>
-      run(() => logiDownload(`/history/export?from=${from}&to=${to}&format=${b.dataset.download}`, '내역.xlsx'))));
+      run(() => logiDownload(`/history/export?from=${from}&to=${to}&format=${b.dataset.download}`, '내역.xlsx', `${ym(from)}-${ym(to)}_과거내역_${b.dataset.download === 'sap' ? 'SAP형식' : 'RAW'}.xlsx`))));
   }
   await run(load);
 }
@@ -116,7 +116,7 @@ export async function renderExtra(container, me) {
       if (!el.files[0]) return;
       if (await run(async () => { await save(); await logiUpload(`/extra/${month}/file/${el.dataset.file}?name=${encodeURIComponent(el.files[0].name)}`, el.files[0]); }, '업로드 완료')) await run(load);
     });
-    each('[data-open]', 'click', el => run(() => logiDownload(`/extra/${month}/file/${el.dataset.open}`, el.dataset.name)));
+    each('[data-open]', 'click', el => run(() => logiDownload(`/extra/${month}/file/${el.dataset.open}`, el.dataset.name, `${ym(month)}_${el.dataset.name}`)));
   }
   await run(load);
 }
@@ -223,7 +223,7 @@ export async function renderData(container, me) {
       else render();
     });
     on('#d-cancel', 'click', () => { preview = file = target = null; render(); });
-    on('[data-export]', 'click', el => run(() => logiDownload(`/data/${el.dataset.export}/export`, `${el.dataset.export}.xlsx`)));
+    on('[data-export]', 'click', el => run(() => logiDownload(`/data/${el.dataset.export}/export`, `${el.dataset.export}.xlsx`, `${thisYm()}_${{ sap: 'SAP물류비', shipment: '선적진행현황', packing: '패킹정보', vendor: '업체별물류비' }[el.dataset.export] || el.dataset.export}.xlsx`)));
     on('[data-undo]', 'click', async el => {
       if (confirm(`${title(el.dataset.undo)}의 마지막 업로드를 되돌릴까요?`) && await run(() => logiSend('POST', `/data/${el.dataset.undo}/undo`), '되돌렸습니다.')) await run(load);
     });
@@ -236,7 +236,7 @@ export async function renderData(container, me) {
       if (!picked.size) return alert('제품을 먼저 선택해 주세요.');
       if (await run(() => logiSend('PUT', '/new-products/status', { codes: [...picked], status: el.dataset.mark }), '상태를 바꿨습니다.')) await run(load);
     });
-    on('#p-export', 'click', () => run(() => logiDownload('/new-products/export', '신규제품.xlsx')));
+    on('#p-export', 'click', () => run(() => logiDownload('/new-products/export', '신규제품.xlsx', `${thisYm()}_신규제품.xlsx`)));
   }
   await run(load);
 }

@@ -1,6 +1,6 @@
 // 담당자용 제출 현황 + 내보내기
 import '../styles/logistics.css';
-import { logiGet, logiSend, logiUpload, logiDownload, esc, won, monthLabel } from '../logiApi.js';
+import { logiGet, logiSend, logiUpload, logiDownload, esc, won, monthLabel, ym } from '../logiApi.js';
 import { sendEmailApi } from '../store.js';
 import { showModal, closeModal } from '../components/Modal.js';
 import { showToast } from '../components/Toast.js';
@@ -149,7 +149,8 @@ export async function renderLogiStatusPage(container) {
       if (!reason?.trim()) return;
       query = `?reason=${encodeURIComponent(reason.trim())}`;
     }
-    await run(() => logiDownload(`/admin/export/${month}/${type}${query}`, `${type}_${month}`));
+    const label = { summary: '취합.xlsx', erp: 'ERP업로드.XLS', report: '대시보드RAW.xlsx', zip: '인보이스.zip' }[type];
+    await run(() => logiDownload(`/admin/export/${month}/${type}${query}`, `${type}_${month}`, `${ym(month)}_${label}`));
   }
 
   async function showDetail(vendor) {
@@ -165,7 +166,7 @@ export async function renderLogiStatusPage(container) {
           <ul class="logi-files">${d.files.map(f => `<li><button class="logi-link" data-open="${f.id}" data-name="${esc(f.filename)}">${esc(f.filename)}</button></li>`).join('')}</ul>`
       });
       body.querySelectorAll('[data-open]').forEach(b => b.addEventListener('click', () =>
-        run(() => logiDownload(`/files/${b.dataset.open}`, b.dataset.name))));
+        run(() => logiDownload(`/files/${b.dataset.open}`, b.dataset.name, `${ym(month)}_${vendor.name}_${b.dataset.name}`))));
     });
   }
 
