@@ -1,5 +1,5 @@
 // 내 확인 목록, 확인 현황과 세금계산서 요청 메일
-import { logiGet, logiSend, logiDownload, esc, won, monthLabel } from '../../logiApi.js';
+import { logiGet, logiSend, logiDownload, esc, won, monthLabel, ym } from '../../logiApi.js';
 import { openTaxMail, sentText } from './taxMail.js';
 
 const sentDay = log => new Date(log.at).toLocaleDateString('ko-KR', { month: 'numeric', day: 'numeric' }).replace(/\.$/, '').replace('. ', '/');
@@ -78,7 +78,7 @@ export async function renderChecks(container, me) {
     reasonInputs.forEach(i => i.addEventListener('input', gate));
     gate();
     container.querySelectorAll('[data-n]').forEach(b => b.addEventListener('click', () => { selected = Number(b.dataset.n); render(); }));
-    container.querySelectorAll('[data-open]').forEach(b => b.addEventListener('click', () => run(() => logiDownload(`/files/${b.dataset.open}`, b.dataset.name))));
+    container.querySelectorAll('[data-open]').forEach(b => b.addEventListener('click', () => run(() => logiDownload(`/files/${b.dataset.open}`, b.dataset.name, `${ym(month)}_${item.vendor}_${b.dataset.name}`))));
     container.querySelectorAll('[data-state]').forEach(b => b.addEventListener('click', async () => {
       const state = b.dataset.state;
       const memo = state === 'problem' ? prompt('어떤 문제인지 적어 주세요.') : '';
